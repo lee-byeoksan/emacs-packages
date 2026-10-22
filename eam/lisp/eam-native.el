@@ -10,6 +10,24 @@
 (defcustom eam-native-cargo-executable "cargo"
   "Cargo executable used for local builds.  Rust must already be installed."
   :type 'string :group 'eam)
+(defcustom eam-native-macos-auto-sdk t
+  "Check macOS SDK compatibility before building and select a working SDK.
+Runs asynchronously and changes only the build subprocess environment.
+Explicit Rust flags or a Cargo linker environment override bypass selection.
+Set nil when using a custom toolchain configured in Cargo config files."
+  :type 'boolean :group 'eam)
+(defun eam-native--build-command (cargo target)
+  "Return the build command for CARGO and TARGET."
+  (append
+   (when (and (eq system-type 'darwin) eam-native-macos-auto-sdk
+              (not (getenv "RUSTFLAGS"))
+              (not (getenv "CARGO_ENCODED_RUSTFLAGS"))
+              (not (getenv "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER"))
+              (not (getenv "CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER")))
+     (list "/bin/bash" (expand-file-name "build-runtime.sh" (eam-native--source))))
+   (list cargo "build" "--release" "--locked"
+         "--manifest-path" (expand-file-name "Cargo.toml" (eam-native--source))
+         "--target-dir" target)))
 (defvar eam-native--verified (make-hash-table :test #'equal))
 (defun eam-native--verify (binary)
   "Verify the helper protocol once per executable file revision."
@@ -42,6 +60,9 @@
                    (secure-hash 'sha256 (current-buffer)))))
     (expand-file-name (concat "native/" system-configuration "/" digest "/") eam-directory)))
 (defvar eam-native--build-process nil)
+(defvar eam-native--auto-build-attempted nil
+  "Non-nil after a build attempt, until a build succeeds.
+Prevents background callers from retrying failures in this Emacs session.")
 (defun eam-native--build-timeout (process)
   "Stop a build that exceeded its deadline."
   (when (process-live-p process)
@@ -51,13 +72,17 @@
 (defun eam-native-build ()
   "Build the runtime asynchronously and display its live compilation log.
 Return the build process.  Use C-c C-k in *EAM native build* to cancel.
-After completion, run the desired EAM command again."
+After completion, run the desired EAM command again.
+After failure or cancellation, call this command explicitly to retry."
   (interactive)
   (unless (memq system-type '(darwin gnu/linux))
     (user-error "EAM native PTY currently supports macOS/Linux"))
   (if (process-live-p eam-native--build-process)
       (progn (display-buffer (process-buffer eam-native--build-process))
              eam-native--build-process)
+    ;; Set before setup, so missing tools and synchronous errors also suppress
+    ;; automatic retries.  Explicit calls to this command remain allowed.
+    (setq eam-native--auto-build-attempted t)
     (let* ((cargo (or (executable-find eam-native-cargo-executable)
                       (and (equal eam-native-cargo-executable "cargo")
                            (file-executable-p (expand-file-name "~/.cargo/bin/cargo"))
@@ -72,9 +97,7 @@ After completion, run the desired EAM command again."
       (make-directory target t)
       (let* ((buffer (compilation-start
                       (mapconcat #'shell-quote-argument
-                                 (list cargo "build" "--release" "--locked"
-                                       "--manifest-path" (expand-file-name "Cargo.toml" default-directory)
-                                       "--target-dir" target) " ")
+                                 (eam-native--build-command cargo target) " ")
                       'compilation-mode (lambda (_) "*EAM native build*")))
              (process (get-buffer-process buffer))
              (sentinel (process-sentinel process))
@@ -97,6 +120,7 @@ After completion, run the desired EAM command again."
                            (zerop (process-exit-status proc)))
                       (condition-case err
                           (progn (eam-native--verify binary)
+                                 (setq eam-native--auto-build-attempted nil)
                                  "Ready; run your EAM command again")
                         (error (concat "Build output invalid: " (error-message-string err)))))
                      (t "Build failed or cancelled; retry M-x eam-native-build"))))
@@ -116,6 +140,10 @@ After completion, run the desired EAM command again."
           (user-error "eam-native-executable must name an executable absolute path"))
     (let ((binary (expand-file-name "release/eam-runtime" (eam-native--cache))))
       (cond ((file-executable-p binary) (eam-native--verify binary))
+            ((process-live-p eam-native--build-process)
+             (user-error "EAM native build in progress; see *EAM native build*"))
+            (eam-native--auto-build-attempted
+             (user-error "EAM native build needs an explicit retry; run M-x eam-native-build"))
             (eam-native-auto-build
              (eam-native-build)
              (user-error "EAM native build started; see *EAM native build*, then run this command again"))

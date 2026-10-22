@@ -3,6 +3,7 @@
 macOS Emacs에서 공식 Claude Code·Codex CLI를 기존 로그인으로 실행하고 관리한다. 터미널 직접 입력을 기본으로 하며, 긴 입력은 일반 Emacs 편집 버퍼로 왕복한다. 버전은 **0.1.0**이다.
 
 - [사용 매뉴얼](docs/user-guide.md): 명령·키·세션·history·worktree.
+- [새 기기 설치 준비](docs/setup-and-updates.md): 패키지 사용자용 Rust/C 빌드 도구 설치 명령과 문제 해결.
 - [설치와 use-package](docs/package-testing.md): 로컬 소스 또는 Git 설치.
 - [원격 접속](docs/remote-access.md): Tailscale·모바일 웹 터미널·제어권 전환.
 - [문서 목차](docs/README.md): 구조·구현·설계 결정·검증·기능 조사.

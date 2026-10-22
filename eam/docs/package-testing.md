@@ -2,6 +2,8 @@
 
 현재 EAM 0.1.0은 native 실행 파일을 최초 사용 시 로컬에서 빌드한다. Ghostel, Rust/Cargo와 C 빌드 도구를 먼저 준비한다. 최초 빌드 이후 캐시된 실행 파일에는 Python이나 Cargo가 필요 없다. [빌드·캐시·지원 범위](native-runtime.md)를 참고한다.
 
+**새 기기에서 패키지만 사용하려면 먼저 [빌드 도구 설치 가이드](setup-and-updates.md#패키지-사용자용-최초-빌드-준비)를 따른다.** macOS·Linux 설치 명령, 설치 확인, Emacs의 Cargo 경로 문제 해결을 설명한다. 아래 tar 생성·자동 검증은 개발용이며 패키지 사용자에게는 필요 없다.
+
 ## 로컬 소스로 먼저 시험
 
 [로컬 use-package 예제](../examples/eam-init.el)를 기존 Emacs에서 평가하면 된다. 로딩만으로 GUI·CLI·컴파일을 시작하지 않는다. `M-x eam-native-build`로 미리 빌드할 수 있고 `C-c a n` / `eam-new`의 첫 사용 시 자동 빌드도 가능하다. 빌드는 백그라운드에서 진행하며 로그 버퍼가 즉시 열린다. 완료 후 EAM 명령을 다시 실행한다. 로그 버퍼의 `C-c C-k`는 빌드 취소다. 기록과 바이너리는 예제의 `~/.eam/`에 보관한다.
