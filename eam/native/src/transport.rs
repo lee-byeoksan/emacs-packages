@@ -623,8 +623,20 @@ pub fn attach(runtime: &Path, mut ready: impl FnMut(bool) -> Result<()>) -> Resu
     let _raw = (Raw::new(0)?, Raw::new(1)?);
     let (mut incoming, mut output, mut sending) = (Vec::new(), VecDeque::new(), VecDeque::new());
     let mut open = true;
+    let mut redraw_queued = false;
+    let mut restore_size_at: Option<Instant> = None;
     while !STOP.load(Ordering::Relaxed) && (open || !output.is_empty()) {
-        if open && RESIZE.swap(false, Ordering::Relaxed) {
+        if open && restore_size_at.is_some_and(|deadline| Instant::now() >= deadline) {
+            // Read the latest display size, including any resize during recovery.
+            push(&mut sending, &packet(b'R', &size_bytes(&size(0))))?;
+            restore_size_at = None;
+            RESIZE.store(false, Ordering::Relaxed);
+        }
+        if open
+            && RESIZE.swap(false, Ordering::Relaxed)
+            && !redraw_queued
+            && restore_size_at.is_none()
+        {
             push(&mut sending, &packet(b'R', &size_bytes(&size(0))))?
         }
         let mut fds = [
@@ -636,7 +648,13 @@ pub fn attach(runtime: &Path, mut ready: impl FnMut(bool) -> Result<()>) -> Resu
             pfd(0, open && sending.len() < LIMIT / 2, false),
             pfd(1, false, !output.is_empty()),
         ];
-        poll(&mut fds, -1)?;
+        let timeout = restore_size_at.map_or(-1, |deadline| {
+            deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .max(1) as i32
+        });
+        poll(&mut fds, timeout)?;
         if readable(&fds[0]) {
             let mut b = [0; 16384];
             match c.read(&mut b) {
@@ -651,7 +669,18 @@ pub fn attach(runtime: &Path, mut ready: impl FnMut(bool) -> Result<()>) -> Resu
                                 let complete = v["replay_complete"] == true;
                                 ready(complete)?;
                                 if !complete {
-                                    push(&mut output,b"\r\n[EAM PTY: 5MiB replay limit exceeded; C-c a h opens history]\r\n")?
+                                    push(&mut output,b"\r\n[EAM: connected; redrawing current screen. Earlier output: C-c a h]\r\n")?;
+                                    // An unchanged TIOCSWINSZ does not generate SIGWINCH.
+                                    // Request a real size change after the handshake; do
+                                    // not inject Ctrl-L or other application input.
+                                    let mut changed = size(0);
+                                    changed.ws_row = if changed.ws_row < 1000 {
+                                        changed.ws_row + 1
+                                    } else {
+                                        changed.ws_row - 1
+                                    };
+                                    push(&mut sending, &packet(b'R', &size_bytes(&changed)))?;
+                                    redraw_queued = true;
                                 }
                             }
                             _ => return Err(error("Unknown server packet")),
@@ -670,7 +699,13 @@ pub fn attach(runtime: &Path, mut ready: impl FnMut(bool) -> Result<()>) -> Resu
             push(&mut sending, &packet(b'I', &b))?
         }
         if fds[0].revents & libc::POLLOUT != 0 {
-            flush(c.as_raw_fd(), &mut sending)?
+            flush(c.as_raw_fd(), &mut sending)?;
+            if redraw_queued && sending.is_empty() {
+                // Separate the two resizes so the CLI can process SIGWINCH
+                // before the actual dimensions are restored. Keep polling I/O.
+                redraw_queued = false;
+                restore_size_at = Some(Instant::now() + Duration::from_millis(100));
+            }
         }
         if fds[2].revents & libc::POLLOUT != 0 {
             flush(1, &mut output)?

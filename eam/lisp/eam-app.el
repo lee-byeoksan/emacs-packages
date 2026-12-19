@@ -158,37 +158,83 @@ Clean up on quit.  Return unverified metadata if the total deadline expires."
                              branch (eam-app--process-state session))
                      buffer)))))
 
-(defun eam-app--live-inventory (&optional observe)
-  "Query persistent CLI state without blocking Emacs input or starting a CLI."
-  (let ((buffer (generate-new-buffer " *eam-live-sessions*"))
-        (deadline (+ (float-time) 10)) process extra)
+(defun eam-app--extra-paths ()
+  "Return persistent session paths tracked by this Emacs."
+  (let (extra)
     (dolist (session eam-terminal--sessions)
       (when (buffer-live-p (eam-terminal-output session))
         (when-let ((directory (buffer-local-value 'eam-terminal-persistent-directory
                                                  (eam-terminal-output session))))
           (cl-pushnew directory extra :test #'equal))))
+    extra))
+
+(defun eam-app--live-inventory (&optional observe)
+  "Query persistent CLI state without blocking Emacs input or starting a CLI."
+  (eam-app--query-inventory (expand-file-name "persistent" eam-directory)
+                            (eam-app--extra-paths) observe observe))
+
+(defun eam-app--recovery-inventory ()
+  "Recheck local records in small batches without collecting usage data."
+  (let* ((root (expand-file-name "persistent" eam-directory))
+         (paths (append (eam-app--extra-paths)
+                        (when (file-directory-p root)
+                          (seq-filter #'file-directory-p
+                                      (directory-files root t directory-files-no-dot-files-regexp)))))
+         (binary (eam-native--executable))
+         (live (make-hash-table :test #'equal))
+         sessions unknown)
+    ;; An empty root tells list-live to inspect only the explicit paths.
+    (dolist (batch (seq-partition (delete-dups (mapcar #'directory-file-name paths)) 64))
+      (let ((result (eam-app--query-inventory "" batch nil t binary)))
+        (setq sessions (nconc sessions (alist-get 'sessions result))
+              unknown (nconc unknown (alist-get 'unverified result)))))
+    ;; A running replacement may have been checked in another batch.
+    ;; Hide its interrupted predecessor without changing the stored record.
+    (cl-flet ((identity-key (entry)
+                (when (and (alist-get 'provider entry) (alist-get 'auth_root entry)
+                           (alist-get 'resume_id entry))
+                  (list (alist-get 'provider entry) (alist-get 'auth_root entry)
+                        (downcase (alist-get 'resume_id entry))))))
+      (dolist (entry sessions)
+        (when (equal (alist-get 'state entry) "running")
+          (when-let* ((key (identity-key entry))) (puthash key t live))))
+      (setq sessions (cl-remove-if
+                      (lambda (entry)
+                        (and (equal (alist-get 'state entry) "interrupted")
+                             (gethash (identity-key entry) live)))
+                      sessions)))
+    `((sessions . ,sessions) (unverified . ,unknown))))
+
+(defun eam-app--query-inventory (root extra observe interrupted &optional binary)
+  "Read ROOT and EXTRA with optional OBSERVE and INTERRUPTED flags using BINARY."
+  (let ((buffer (generate-new-buffer " *eam-live-sessions*"))
+        (deadline (+ (float-time) 10)) process overflow)
     (unwind-protect
         (progn
           (setq process
                 (make-process :name "eam-live-sessions" :buffer buffer :noquery t
                               :connection-type 'pipe :coding 'utf-8-unix :sentinel #'ignore
-                              :command (list (eam-native--executable) "manager" "list-live")
+                              :command (list (or binary (eam-native--executable)) "manager" "list-live")
                               :filter (lambda (proc text)
                                         (with-current-buffer (process-buffer proc)
                                           (if (> (+ (buffer-size) (length text)) 1048576)
-                                              (delete-process proc)
+                                              (progn (setq overflow t) (delete-process proc))
                                             (goto-char (point-max)) (insert text))))))
           (process-send-string process
-                               (json-encode `((root . ,(expand-file-name "persistent" eam-directory))
+                               (json-encode `((root . ,root)
                                               (observe . ,(if observe t :json-false))
-                                              (include_interrupted . ,(if observe t :json-false))
+                                              (include_interrupted . ,(if interrupted t :json-false))
                                               (extra . ,(vconcat extra)))))
           (process-send-eof process)
           (while (and (process-live-p process) (< (float-time) deadline))
             (accept-process-output process .05))
           (when (process-live-p process) (user-error "Session query timed out; C-g can cancel"))
+          (when overflow (user-error "Session response too large"))
           (unless (zerop (process-exit-status process))
-            (user-error "Could not verify live sessions; use eam-status"))
+            (let ((detail (with-current-buffer buffer
+                            (goto-char (point-min))
+                            (ignore-errors (alist-get 'error (json-parse-buffer :object-type 'alist))))))
+              (user-error "Session query failed: %s" (or detail (process-exit-status process)))))
           (with-current-buffer buffer
             (goto-char (point-min))
             (json-parse-buffer :object-type 'alist :array-type 'list :null-object nil :false-object nil)))

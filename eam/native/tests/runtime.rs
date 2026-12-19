@@ -187,6 +187,90 @@ fn five_mib_replay_boundary() {
         false
     );
 }
+
+#[test]
+fn overflow_attach_repaints_without_input_and_restores_size() {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let s = Session::new("pty", json!(["replay-redraw"]), false);
+    wait(|| s._temp.0.join("ready").exists());
+    wait(|| s.status()["output_bytes"].as_u64().unwrap() > 5 * 1024 * 1024);
+    let pid = s.status()["recorder_pid"].clone();
+    // Repeat with identical dimensions: reconnecting alone must repaint.
+    // The upper boundary must also produce a valid temporary size.
+    for rows in [40, 40, 1000] {
+        let (mut master, mut slave) = (-1, -1);
+        let mut size = libc::winsize {
+            ws_row: rows,
+            ws_col: 120,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        assert_eq!(
+            unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut size,
+                )
+            },
+            0
+        );
+        let mut display = unsafe { fs::File::from_raw_fd(master) };
+        let terminal = unsafe { fs::File::from_raw_fd(slave) };
+        let _ = fs::remove_file(s._temp.0.join("sizes"));
+        let mut child = Command::new(BIN)
+            .arg("attach")
+            .arg(&s.path)
+            .args(["/usr/bin/true", "/tmp/eam-unused-editor", "replay-test"])
+            .stdin(terminal.try_clone().unwrap())
+            .stdout(terminal.try_clone().unwrap())
+            .stderr(terminal)
+            .spawn()
+            .unwrap();
+        let mut output = Vec::new();
+        let expected = format!("SCREEN {rows}x120");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let mut fd = libc::pollfd {
+                fd: display.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            if unsafe { libc::poll(&mut fd, 1, 50) } > 0 {
+                let mut bytes = [0; 16384];
+                let n = display.read(&mut bytes).unwrap();
+                output.extend_from_slice(&bytes[..n]);
+                let sizes = fs::read_to_string(s._temp.0.join("sizes")).unwrap_or_default();
+                if sizes.lines().count() >= 2 && sizes.lines().last() == Some(expected.as_str()) {
+                    break;
+                }
+            }
+        }
+        unsafe {
+            libc::kill(child.id() as i32, libc::SIGHUP);
+        }
+        assert!(child.wait().unwrap().success());
+        let output = String::from_utf8_lossy(&output);
+        assert!(
+            output.contains("connected; redrawing current screen"),
+            "{output}"
+        );
+        assert!(output.contains(&expected), "{output}");
+        let sizes = fs::read_to_string(s._temp.0.join("sizes")).unwrap();
+        let changed = if rows < 1000 { rows + 1 } else { rows - 1 };
+        assert!(sizes.contains(&format!("SCREEN {changed}x120")), "{sizes}");
+        assert_eq!(sizes.lines().last(), Some(expected.as_str()));
+        assert!(
+            !s._temp.0.join("input").exists(),
+            "recovery injected CLI input"
+        );
+        wait(|| s.status()["attached_clients"] == 0);
+        assert_eq!(s.status()["recorder_pid"], pid);
+        assert_eq!(s.status()["state"], "running");
+    }
+}
 #[test]
 fn detached_natural_exit() {
     for backend in ["pty"] {
@@ -495,6 +579,29 @@ fn unsupported_backend_and_retired_operations_are_rejected() {
         assert!(!o.status.success());
         assert!(String::from_utf8_lossy(&o.stdout).contains("Unknown native operation"));
     }
+}
+
+#[test]
+fn live_inventory_survives_large_stopped_history() {
+    let s = Session::new("pty", json!(["echo"]), false);
+    let root = &s._temp.0;
+    for i in 0..260 {
+        let path = root.join(format!("history-{i}"));
+        fs::create_dir(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let metadata = json!({"version":1,"id":"0".repeat(32),"stopped":true,"interrupted":i == 0});
+        fs::write(path.join("session.json"), metadata.to_string()).unwrap();
+        fs::write(path.join("events.jsonl"), b"").unwrap();
+    }
+    let live = request("list-live", json!({"root":root,"extra":[s.path]}));
+    assert_eq!(live["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(live["sessions"][0]["session"], json!(s.path));
+    assert_eq!(live["unverified"], json!([]));
+    let all = request("list-live", json!({"root":root,"include_interrupted":true}));
+    assert_eq!(all["sessions"].as_array().unwrap().len(), 2);
+    assert_eq!(all["sessions"][0]["state"], "interrupted");
+    let history = request("list-live", json!({"root":root,"include_stopped":true}));
+    assert_eq!(history["sessions"].as_array().unwrap().len(), 260);
 }
 
 #[test]

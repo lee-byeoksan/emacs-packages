@@ -23,6 +23,7 @@
 
 - [검증 요약과 한계](validation.md): 재현 명령, 최신 배치 결과, 과거 측정의 적용 범위.
 - [Claude 스크롤 조사](claude-scroll-validation.md): 실제 GUI 계측과 아직 확정하지 못한 원인.
+- [살아 있는 세션 복구 조사](live-session-recovery.md): 런타임 파일 유실·control 실패 조사, 기존 Codex의 Emacs 화면·목록 무중단 복구, 정식 기능 요구사항과 참고 스냅샷.
 - [abtop 분석](abtop-feature-review.md), [Orca·Paseo 비교](orca-paseo-feature-gaps.md): 조사 시점의 참고 자료. 기능 목록은 구현 약속이 아니다.
 
 ## 유지 규칙

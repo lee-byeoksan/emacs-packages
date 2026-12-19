@@ -1,0 +1,50 @@
+;;; Include the verified recovery display in this Emacs's live inventory.
+(require 'eam-app)
+(require 'eam-session-list)
+(defun eam-recovery--include-connected-display (inventory)
+  "Include only the target session while its recovered display is connected."
+  (let* ((target "/Users/twinit/.eam/persistent/codex-20261102-162342-007877000")
+         (same-path (lambda (path)
+                      (and (stringp path)
+                           (equal (directory-file-name path) target))))
+         (connected
+          (seq-find
+           (lambda (s)
+             (and (buffer-live-p (eam-terminal-output s))
+                  (process-live-p (eam-terminal-process s))
+                  (funcall same-path
+                           (buffer-local-value 'eam-terminal-persistent-directory
+                                               (eam-terminal-output s)))))
+           eam-terminal--sessions)))
+    (when (and connected
+               (not (seq-some
+                     (lambda (e) (funcall same-path (alist-get 'session e)))
+                     (alist-get 'sessions inventory))))
+      (let* ((metadata
+              (with-temp-buffer
+                (insert-file-contents (expand-file-name "session.json" target))
+                (json-parse-buffer :object-type 'alist :false-object nil)))
+             (label-file (expand-file-name "display.json" target))
+             (label
+              (when (file-exists-p label-file)
+                (with-temp-buffer
+                  (insert-file-contents label-file)
+                  (alist-get 'name (json-parse-buffer :object-type 'alist)))))
+             (entry
+              `((session . ,target)
+                (provider . ,(alist-get 'provider metadata))
+                (directory . ,(alist-get 'directory metadata))
+                (name . ,(or label "prj-AI에이전트"))
+                (state . "running") (attached_clients . 1)
+                (created_at . ,(alist-get 'created_at metadata))
+                (temporary . nil))))
+        (setf (alist-get 'sessions inventory)
+              (append (alist-get 'sessions inventory) (list entry)))
+        (setf (alist-get 'unverified inventory)
+              (seq-remove same-path (alist-get 'unverified inventory)))))
+    inventory))
+(unless (advice-member-p #'eam-recovery--include-connected-display
+                         'eam-app--live-inventory)
+  (advice-add 'eam-app--live-inventory :filter-return
+              #'eam-recovery--include-connected-display))
+(eam-sessions)

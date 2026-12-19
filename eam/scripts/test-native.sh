@@ -12,7 +12,7 @@ export EAM_NATIVE_FIXTURE="$target/debug/examples/fixture"
 emacs_binary="${EAM_EMACS:-/Applications/Emacs.app/Contents/MacOS/Emacs}"
 if [ ! -x "$emacs_binary" ]; then emacs_binary="$(command -v emacs)"; fi
 "$emacs_binary" --batch -Q -L "$project_dir/lisp" \
-  --eval '(setq eam-native-executable (getenv "EAM_NATIVE_BIN") load-prefer-newer t)' \
+  --eval '(setq native-comp-enable-subr-trampolines nil eam-native-executable (getenv "EAM_NATIVE_BIN") load-prefer-newer t)' \
   -l "$project_dir/tests/native-build-test.el" \
   -l "$project_dir/tests/app-test.el" \
   -l "$project_dir/tests/session-list-test.el" \

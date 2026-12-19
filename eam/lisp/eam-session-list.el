@@ -39,6 +39,7 @@
 (defvar-local eam-session-list--provider nil)
 (defvar-local eam-session-list--unknown 0)
 (defvar-local eam-session-list--checked-at nil)
+(defvar-local eam-session-list--failure nil)
 (defcustom eam-session-list-refresh-interval 10
   "Seconds between automatic refreshes of visible session lists.
 Nil disables automatic refresh.  Reopen the list after changing the interval.
@@ -231,13 +232,19 @@ Do not copy its name, conversation, or temporary-session lifecycle."
                          (copy-sequence eam-session-list--entries))
                         #'eam-session-list--less)) groups)
     (erase-buffer)
+    (when eam-session-list--failure
+      (insert (propertize
+               (format "Refresh failed · %s · G recover list · g retry\n%s\n"
+                       (if eam-session-list--checked-at "stale snapshot" "no snapshot")
+                       (eam-session-list--text eam-session-list--failure 160))
+               'face 'warning)))
     (insert (propertize (format "EAM sessions · %d listed · %d unverified · sort: %s · %s · provider: %s\n"
                     (length entries) eam-session-list--unknown eam-session-list--sort
                     (if eam-session-list--detached "detached only" "active + interrupted")
                     (or eam-session-list--provider "All"))
                         'face 'bold))
     (insert (propertize
-             (format "  Snapshot: %s · g refresh · ~ inferred work state; — unknown context\n"
+             (format "  Snapshot: %s · g refresh · G recover list · ~ inferred work state; — unknown context\n"
                      (if eam-session-list--checked-at
                          (format-time-string "%F %T" eam-session-list--checked-at) "not checked"))
              'face 'eam-session-detail-face))
@@ -251,7 +258,18 @@ Do not copy its name, conversation, or temporary-session lifecycle."
                                (eam-session-list--field "LAST I/O" 13)
                                (eam-session-list--field "CREATED" 13) "ID / DIRECTORY")
                        'face 'eam-session-detail-face) "\n")
-    (if (null entries) (insert "\nNo sessions in this view.\n")
+    (if (null entries)
+        (progn
+          (unless eam-session-list--failure
+            (insert "\nNo sessions in this view.\n"))
+          (if eam-session-list--entries
+              (progn
+                (insert (format "%d hidden by filters.\n" (length eam-session-list--entries)))
+                (when eam-session-list--detached
+                  (insert "Press f to include attached and interrupted sessions.\n"))
+                (when eam-session-list--provider
+                  (insert "Press v and choose All to show every provider.\n")))
+            (insert "Use M-x eam-resume for a saved conversation or M-x eam-new to start.\n")))
       (if (not eam-session-list--group) (mapc #'eam-session-list--row entries)
         (dolist (entry entries)
           (let* ((dir (eam-session-list--directory entry)) (group (assoc dir groups)))
@@ -273,16 +291,27 @@ Do not copy its name, conversation, or temporary-session lifecycle."
         (unless found (forward-line 1)))
       (goto-char (or found first (point-min))))
     (set-buffer-modified-p nil)))
-(defun eam-session-list--refresh ()
+(defun eam-session-list--refresh (&optional recover)
+  "Refresh this list.  With RECOVER, rebuild it in batches and clear filters."
   (unless eam-session-list--refreshing
     (let* ((eam-session-list--refreshing t)
            (windows (mapcar (lambda (window)
                               (cons window (line-number-at-pos (window-start window))))
                             (get-buffer-window-list (current-buffer) nil t)))
-           (inventory (eam-app--live-inventory t)))
-      (setq eam-session-list--entries (alist-get 'sessions inventory)
-            eam-session-list--checked-at (float-time)
-            eam-session-list--unknown (length (alist-get 'unverified inventory)))
+           (inventory
+            (condition-case err
+                (prog1 (if recover (eam-app--recovery-inventory) (eam-app--live-inventory t))
+                  (setq eam-session-list--failure nil))
+              (error
+               (setq eam-session-list--failure (error-message-string err))
+               (message "Refresh failed · G recover list · %s" eam-session-list--failure)
+               nil))))
+      (unless eam-session-list--failure
+        (when recover
+          (setq eam-session-list--detached nil eam-session-list--provider nil))
+        (setq eam-session-list--entries (alist-get 'sessions inventory)
+              eam-session-list--checked-at (float-time)
+              eam-session-list--unknown (length (alist-get 'unverified inventory))))
       (eam-session-list--render)
       (dolist (entry windows)
         (when (window-live-p (car entry))
@@ -424,6 +453,7 @@ Do not copy its name, conversation, or temporary-session lifecycle."
     (define-key map (kbd "N") #'eam-session-list-new)
     (define-key map (kbd "R") #'eam-session-list-resume)
     (define-key map (kbd "RET") (lambda () (interactive) (eam-session-list--open)))
+    (define-key map (kbd "G") (lambda () (interactive) (eam-session-list--refresh t)))
     (define-key map (kbd "g") (lambda () (interactive) (eam-session-list--refresh)))
     (define-key map (kbd "s") (lambda () (interactive) (eam-session-list--sort-select)))
     (define-key map (kbd "v") (lambda () (interactive) (eam-session-list--provider-select)))
@@ -471,6 +501,7 @@ Do not copy its name, conversation, or temporary-session lifecycle."
     (setq default-directory directory eam-session-list--detached detached-only)
     (eam-session-list--start-timer)
     (eam-session-list--refresh)))
-(declare-function eam-app--live-inventory "eam-app" ())
+(declare-function eam-app--live-inventory "eam-app" (&optional observe))
+(declare-function eam-app--recovery-inventory "eam-app" ())
 (provide 'eam-session-list)
 ;;; eam-session-list.el ends here

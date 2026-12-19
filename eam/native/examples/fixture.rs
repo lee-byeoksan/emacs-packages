@@ -4,6 +4,10 @@ use std::{
     path::Path,
     process::Command,
 };
+static REPAINT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+extern "C" fn repaint(_: i32) {
+    REPAINT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
 fn write(b: &[u8]) {
     std::io::stdout().write_all(b).unwrap();
     std::io::stdout().flush().unwrap();
@@ -116,6 +120,45 @@ fn main() {
         write("한글 종료\r\n".as_bytes());
         std::thread::sleep(std::time::Duration::from_millis(300));
         return;
+    }
+    if mode == "replay-redraw" {
+        unsafe {
+            libc::signal(libc::SIGWINCH, repaint as *const () as usize);
+        }
+        write(&vec![b'a'; 5 * 1024 * 1024 + 1]);
+        std::fs::write("ready", "done").unwrap();
+        loop {
+            if REPAINT.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+                unsafe {
+                    libc::ioctl(0, libc::TIOCGWINSZ, &mut size);
+                }
+                let line = format!("SCREEN {}x{}\r\n", size.ws_row, size.ws_col);
+                write(format!("\x1b[2J\x1b[H{line}").as_bytes());
+                use std::fs::OpenOptions;
+                OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open("sizes")
+                    .unwrap()
+                    .write_all(line.as_bytes())
+                    .unwrap();
+            }
+            let mut fd = libc::pollfd {
+                fd: 0,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            if unsafe { libc::poll(&mut fd, 1, 20) } > 0 && fd.revents & libc::POLLIN != 0 {
+                let mut b = [0; 1024];
+                let n = unsafe { libc::read(0, b.as_mut_ptr().cast(), b.len()) };
+                if n <= 0 {
+                    return;
+                }
+                std::fs::write("input", &b[..n as usize]).unwrap();
+                write(b"INPUT RECEIVED\r\n");
+            }
+        }
     }
     if mode == "replay" {
         let n = args[1].parse::<usize>().unwrap();

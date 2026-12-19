@@ -1,0 +1,34 @@
+;;; Recover the existing Codex display in the current EAM/Ghostel instance.
+(require 'eam-persistent)
+(let* ((directory "/Users/twinit/.eam/persistent/codex-20261102-162342-007877000/")
+       (existing
+        (seq-find
+         (lambda (s)
+           (and (buffer-live-p (eam-terminal-output s))
+                (process-live-p (eam-terminal-process s))
+                (equal directory
+                       (buffer-local-value 'eam-terminal-persistent-directory
+                                           (eam-terminal-output s)))))
+         eam-terminal--sessions)))
+  (if existing
+      (pop-to-buffer (eam-terminal-output existing))
+    (let* ((metadata
+            (with-temp-buffer
+              (insert-file-contents (expand-file-name "session.json" directory))
+              (json-parse-buffer :object-type 'alist :false-object nil)))
+           (eam-record-terminal nil)
+           (session
+            (eam-terminal-start
+             "Codex" "/usr/bin/python3"
+             '("/private/tmp/eam-recover-display.py")
+             (alist-get 'directory metadata))))
+      (set-process-filter (eam-terminal-process session) #'ghostel--filter)
+      (setf (eam-terminal-file session) nil)
+      (with-current-buffer (eam-terminal-output session)
+        (setq-local eam-terminal-persistent-directory directory)
+        (setq-local eam-terminal-temporary nil)
+        (setq-local ghostel-notification-function nil)
+        (setq-local header-line-format
+                    "EAM recovered display | Existing Codex | C-c a d: detach")
+        (rename-buffer "*Codex recovered: prj-AI에이전트*" t))
+      (message "Existing Codex display reconnected; CLI was not restarted"))))

@@ -449,9 +449,6 @@ pub fn dispatch(action: &str, q: &Value) -> Result<Value> {
                     if p.is_dir() {
                         paths.insert(p);
                     }
-                    if paths.len() > 256 {
-                        return Err(error("Too many sessions"));
-                    }
                 }
             }
             if let Some(extra) = q["extra"].as_array() {
@@ -461,25 +458,29 @@ pub fn dispatch(action: &str, q: &Value) -> Result<Value> {
                     ));
                 }
             }
-            if paths.len() > 256 {
-                return Err(error("Too many sessions"));
-            }
+            // Stopped history grows independently of the live inventory.
+            // Keep concurrency bounded and skip event logs for excluded sessions.
             let paths: Vec<PathBuf> = paths.into_iter().collect();
             let mut entries = std::thread::scope(|scope| {
                 let jobs:Vec<_>=paths.chunks(paths.len().div_ceil(8).max(1)).map(|chunk|scope.spawn(move || {
-                    chunk.iter().map(|path| match (info(path),status(path)) {
-                        (Ok(v),Ok(s)) if s["state"]=="running" || (q["include_interrupted"]==true && s["state"]=="interrupted") =>
-                            Some(json!({"session":path,"provider":v["provider"],"directory":v["directory"],"state":s["state"],"auth_root":v["auth_root"],"auth_root_override":v["auth_root_override"],"resume_id":recovery_id(path,&v),"attached_clients":s["attached_clients"],"remote":s["remote"],"name":v["name"],"created_at":v["created_at"],"last_input_at":s["last_input_at"],"last_output_at":s["last_output_at"],"notifications":v["notifications"],"temporary":v["temporary"],"observation":if q["observe"]==true {crate::usage::summary(path,&v)} else {Value::Null}})),
-                        (_,Ok(s)) if s["state"]=="stopped" || s["state"]=="interrupted" => None,
-                        _=>Some(json!({"unverified":path}))
+                    chunk.iter().filter_map(|path| {
+                        let unknown = || Some(json!({"unverified":path}));
+                        let Ok(s) = status(path) else { return unknown() };
+                        match s["state"].as_str() {
+                            Some("stopped") if q["include_stopped"] != true => return None,
+                            Some("interrupted") if q["include_interrupted"] != true => return None,
+                            Some("running" | "stopped" | "interrupted") => (),
+                            _ => return unknown(),
+                        }
+                        let Ok(v) = info(path) else { return unknown() };
+                        Some(json!({"session":path,"provider":v["provider"],"directory":v["directory"],"state":s["state"],"auth_root":v["auth_root"],"auth_root_override":v["auth_root_override"],"resume_id":recovery_id(path,&v),"attached_clients":s["attached_clients"],"remote":s["remote"],"name":v["name"],"created_at":v["created_at"],"last_input_at":s["last_input_at"],"last_output_at":s["last_output_at"],"notifications":v["notifications"],"temporary":v["temporary"],"observation":if q["observe"]==true {crate::usage::summary(path,&v)} else {Value::Null}}))
                     }).collect::<Vec<_>>()
                 })).collect();
                 jobs.into_iter()
                     .flat_map(|job| job.join().expect("Session query worker failed"))
-                    .flatten()
                     .collect::<Vec<_>>()
             });
-            if q["include_interrupted"] == true {
+            if q["include_interrupted"] == true && q["include_stopped"] != true {
                 retire_duplicates(&mut entries);
             }
             let sessions: Vec<_> = entries

@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Reconnect only the display of the verified persistent EAM session."""
+import fcntl
+import json
+import os
+import select
+import signal
+import socket
+import struct
+import sys
+import termios
+import tty
+
+SOCKET = '/tmp/eam-269f670445325f868ef4df4ba23bb3e9/socket'
+
+def packet(kind, payload):
+    return kind + struct.pack('!I', len(payload)) + payload
+
+def main():
+    # Emacs owns the PTY; its display child may not be its foreground group.
+    signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+    if not os.isatty(0) or not os.isatty(1):
+        raise SystemExit('Run this in an interactive terminal.')
+    old = termios.tcgetattr(0)
+    resized = True
+    def resize_notice(*_):
+        nonlocal resized
+        resized = True
+    def leave(*_):
+        raise SystemExit(0)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, leave)
+    signal.signal(signal.SIGWINCH, resize_notice)
+    incoming = bytearray()
+    ready = False
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(5)
+        sock.connect(SOCKET)
+        print('Existing Codex display. Ctrl-] disconnects the display only.', flush=True)
+        try:
+            tty.setraw(0, termios.TCSANOW)
+            while True:
+                if ready and resized:
+                    dimensions = fcntl.ioctl(0, termios.TIOCGWINSZ, b'\0' * 8)
+                    rows, cols, x, y = struct.unpack('HHHH', dimensions)
+                    if 1 <= rows <= 999 and 1 <= cols <= 1000:
+                        # Force a redraw even when the original size is unchanged.
+                        sock.sendall(packet(b'R', struct.pack('HHHH', rows + 1, cols, x, y)))
+                        sock.sendall(packet(b'R', dimensions))
+                    resized = False
+                readable, _, _ = select.select([sock, 0] if ready else [sock], [], [], .1)
+                if sock in readable:
+                    data = sock.recv(65536)
+                    if not data:
+                        break
+                    incoming.extend(data)
+                    while len(incoming) >= 5:
+                        kind = incoming[0]
+                        length = struct.unpack('!I', incoming[1:5])[0]
+                        if length > 16 * 1024 * 1024:
+                            raise RuntimeError('Invalid display packet')
+                        if len(incoming) < length + 5:
+                            break
+                        payload = bytes(incoming[5:5 + length])
+                        del incoming[:5 + length]
+                        if kind == ord('H'):
+                            json.loads(payload)
+                            ready = True
+                        elif kind == ord('O'):
+                            sys.stdout.buffer.write(payload)
+                            sys.stdout.buffer.flush()
+                        else:
+                            raise RuntimeError('Unknown display packet')
+                if 0 in readable:
+                    data = os.read(0, 16384)
+                    if not data or b'\x1d' in data:
+                        break
+                    sock.sendall(packet(b'I', data))
+        finally:
+            termios.tcsetattr(0, termios.TCSANOW, old)
+            print('\r\nDisplay disconnected; no stop request was sent.', flush=True)
+
+if __name__ == '__main__':
+    main()

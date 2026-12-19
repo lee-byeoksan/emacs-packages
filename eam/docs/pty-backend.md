@@ -18,11 +18,15 @@ attach client가 SIGWINCH를 받아 poll 대기를 깨우고 CLI PTY 크기를 �
 
 재연결용 시작 출력은 최대 5MiB, 16KiB 패킷으로 나눠 전송한다. attach 순간 보관 기록 외에 최대 약 5MiB(+패킷 헤더)의 재생 전송 메모리를 일시적으로 사용한다. live 큐 256KiB와 분리된다. 연결된 클라이언트가 느리면 다음 16KiB 패킷을 담을 공간이 생길 때까지 PTY 읽기를 보류한다. 연결을 끊거나 출력 바이트를 버리지 않으며, 이때 CLI의 출력 쓰기도 잠시 막힐 수 있다. 상태·종료·입력 경로는 계속 처리한다. detach하면 다시 PTY를 소비하므로 백그라운드 CLI는 진행한다. Ghostel 스크롤백 5MiB는 별도다.
 
-시작 기록 재생은 정확한 화면 snapshot이 아니다. 상한 초과 시 화면 복원 불가를 알리며 CLI는 유지한다. 연결 없는 동안의 terminal query·크기 변경 이력·복잡한 TUI 복원에는 한계가 있다. 이전 대화는 native history로 조회한다.
+시작 기록 재생은 정확한 화면 snapshot이 아니다. 5MiB 상한을 넘으면 attach client가 연결 헤더를 확인한 뒤 CLI PTY의 행 수를 한 칸 변경하고, 전송 완료 100ms 후 실제 화면 크기로 복원해 현재 화면의 재그리기를 요청한다. 같은 크기로 재접속해도 SIGWINCH가 발생하며, 이 시간 동안 입출력과 종료 처리는 계속한다. Ctrl-L 같은 키 입력이나 모델 요청은 보내지 않는다. 새 attach client는 기존 실행 중인 데몬에도 이 처리를 적용하므로 CLI를 재시작할 필요가 없다.
+
+이 처리는 과거 스크롤백을 복원하거나 재생 상한을 늘리지 않는다. 외부 편집기가 닫히기를 기다리는 등 CLI가 재그리기를 처리하지 않는 상태에서는 즉시 화면이 돌아오지 않을 수 있다. 외부 편집 버퍼에서 반영 또는 취소 후 CLI로 돌아오고, 이전 대화는 native history로 조회한다. 연결 없는 동안의 terminal query·크기 변경 이력·복잡한 TUI 복원에는 한계가 있다.
 
 ## 검증 범위
 
 Rust 가짜 CLI로 UTF-8·붙여넣기·C-g 외부 편집기·C-c C-c 왕복·detach/attach/quit·detached 자연 종료·5MiB 재생 경계·raw 기록 기본 OFF를 검사한다. 기본 스크립트는 `scripts/test-native.sh`, 설치 위치에서의 첫 빌드와 PTY 재검증은 `scripts/test-native-package.sh`다. GUI 프레임·실제 AI 호출은 하지 않는다.
+
+2026-12-02: native runtime 회귀 테스트 34개 통과. 실제 PTY를 연결한 fake CLI로 5MiB 초과 후 같은 크기의 반복 재접속, 최대 1000행 경계, 크기 복원과 화면 수신, 원본 CLI PID 유지, 입력 미주입을 검증했다. 실제 Codex의 외부 편집기 대기 상태에서 즉시 재그리기가 일어나지 않는 제한은 별도로 확인했다.
 
 이전 Python 구현의 97→143→61열 signal wakeup pipe 검증과 27개 앱 회귀 등은 당시 결과다. Rust의 측정치나 모든 과거 회귀의 재실행으로 해석하지 않는다. 체감 스크롤·한글 조합·실제 Claude/Codex 장시간 사용은 별도 GUI 검증 대상이다.
 
