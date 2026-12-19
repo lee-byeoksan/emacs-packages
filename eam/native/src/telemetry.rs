@@ -126,21 +126,8 @@ pub fn prepare(path: &Path, q: &Value, root: &Path) -> Result<Value> {
             )),
         ]);
     }
-    // Explicit native resume IDs are authoritative even before the first callback.
-    if let Some(pair) = args
-        .windows(2)
-        .find(|w| w[0] == "resume" || w[0] == "--resume")
-    {
-        if let Some(id) = pair[1]
-            .as_str()
-            .filter(|s| s.len() == 36 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
-        {
-            save(
-                &path.join("telemetry.json"),
-                &json!({"id":id,"source":"resume argument","timestamp":now()}),
-            )?;
-        }
-    }
+    // session.json already holds the verified launch ID. Never copy raw arguments
+    // into the higher priority callback record.
     Ok(json!(args))
 }
 pub fn run(args: &[String]) -> Result<()> {
@@ -161,14 +148,19 @@ pub fn run(args: &[String]) -> Result<()> {
         return Err(error("Telemetry payload too large"));
     }
     let v: Value = serde_json::from_slice(&raw)?;
-    let result = if kind == "claude" && metadata["provider"] == "Claude" {
+    let mut result = if kind == "claude" && metadata["provider"] == "Claude" {
         claude(&v)
     } else if kind == "codex" && metadata["provider"] == "Codex" {
         json!({"id":clean(&v["thread-id"]),"timestamp":now(),"source":"CLI notification"})
     } else {
         return Err(error("Provider mismatch"));
     };
-    if result["id"].as_str().is_some_and(|s| !s.is_empty()) {
+    if let Some(entry) = result["id"]
+        .as_str()
+        .and_then(|id| crate::identity::verify(&metadata, id, result["path"].as_str()))
+    {
+        result["id"] = entry["id"].clone();
+        let _guard = lock(&path.join("identity.lock"), false)?;
         save(&path.join("telemetry.json"), &result)?;
         let _ = crate::notes::remember(path, string(&result, "id")?);
     }
@@ -268,10 +260,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(args[0], "resume");
-        assert_eq!(
-            read_json(&dir.join("telemetry.json"), 16384).unwrap()["id"],
-            id
-        );
+        assert!(!dir.join("telemetry.json").exists());
         // Personal settings are read, never overwritten.
         assert_eq!(
             read_json(&dir.join("settings.json"), 65536).unwrap()["statusLine"]["command"],

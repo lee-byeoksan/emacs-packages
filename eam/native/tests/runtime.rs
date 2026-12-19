@@ -29,6 +29,31 @@ impl Drop for Temp {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+const ONE: &str = "aaaaaaaa-2222-3333-4444-555555555555";
+const TWO: &str = "bbbbbbbb-2222-3333-4444-555555555555";
+fn transcript(root: &Path, dir: &Path, provider: &str, id: &str) -> PathBuf {
+    let codex = provider == "Codex";
+    let file = if codex {
+        root.join(format!("sessions/rollout-{id}.jsonl"))
+    } else {
+        root.join(format!("projects/test/{id}.jsonl"))
+    };
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let row = if codex {
+        let db = rusqlite::Connection::open(root.join("state_5.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY,cwd TEXT,rollout_path TEXT,tokens_used INTEGER,source TEXT,archived INTEGER,updated_at INTEGER)").unwrap();
+        db.execute(
+            "INSERT OR REPLACE INTO threads VALUES(?,?,?,12345,'cli',0,100)",
+            rusqlite::params![id, dir.to_str().unwrap(), file.to_str().unwrap()],
+        )
+        .unwrap();
+        json!({"type":"session_meta","payload":{"id":id,"source":"cli","cwd":dir}})
+    } else {
+        json!({"type":"user","sessionId":id,"cwd":dir,"message":{"content":"hello"}})
+    };
+    fs::write(&file, format!("{row}\n")).unwrap();
+    file
+}
 fn run(args: &[&str], input: &[u8]) -> std::process::Output {
     let mut p = Command::new(BIN)
         .args(args)
@@ -791,7 +816,7 @@ fn usage_paginated_saved_counter_is_readonly() {
 #[test]
 fn usage_discovers_live_writer_without_manual_selection() {
     let root = Temp::new();
-    let transcript = root.0.join("conversation.jsonl");
+    let transcript = transcript(&root.0, &root.0, "Claude", ONE);
     fs::write(&transcript, "").unwrap();
     let s = Session::new("pty", json!(["usage-file", transcript]), false);
     let mut c = s.connect();
@@ -805,7 +830,7 @@ fn usage_discovers_live_writer_without_manual_selection() {
         serde_json::to_vec(&metadata).unwrap(),
     )
     .unwrap();
-    fs::write(&transcript,format!("{}\n",json!({"sessionId":"exact-id","cwd":s._temp.0,"type":"assistant","message":{"usage":{"input_tokens":123,"output_tokens":45}}}))).unwrap();
+    fs::write(&transcript,format!("{}\n",json!({"sessionId":ONE,"cwd":s._temp.0,"type":"assistant","message":{"usage":{"input_tokens":123,"output_tokens":45}}}))).unwrap();
     let result = usage(json!({"action":"poll","session":s.path,"root":root.0}));
     assert_eq!(result["source"], "automatic");
     assert_eq!(result["input"], 123);
@@ -850,9 +875,10 @@ fn account_uses_launch_root_without_usage_or_conversation() {
 #[test]
 fn telemetry_is_automatic_bounded_and_tracks_conversation_changes() {
     let temp = Temp::new();
-    fs::write(temp.0.join("session.json"),serde_json::to_vec(&json!({"version":1,"id":"a".repeat(32),"stopped":true,"provider":"Claude","directory":temp.0})).unwrap()).unwrap();
-    for id in ["first", "after-clear"] {
-        let payload = json!({"session_id":id,"transcript_path":"/not/read","secret":"SECRET",
+    fs::write(temp.0.join("session.json"),serde_json::to_vec(&json!({"version":1,"id":"a".repeat(32),"stopped":true,"provider":"Claude","directory":temp.0,"auth_root":temp.0})).unwrap()).unwrap();
+    for id in [ONE, TWO] {
+        let file = transcript(&temp.0, &temp.0, "Claude", id);
+        let payload = json!({"session_id":id,"transcript_path":file,"secret":"SECRET",
             "model":{"display_name":"Opus"},"context_window":{"total_input_tokens":1200,"total_output_tokens":300,"used_percentage":42},
             "rate_limits":{"seven_day":{"used_percentage":60,"resets_at":1800000000u64}}});
         let out = run(
@@ -880,16 +906,7 @@ fn provider_usage_without_conversation_and_codex_notification_binding() {
     let temp = Temp::new();
     let root = temp.0.join("codex");
     fs::create_dir(&root).unwrap();
-    let db = rusqlite::Connection::open(root.join("state_5.sqlite")).unwrap();
-    db.execute_batch(
-        "CREATE TABLE threads(id TEXT,cwd TEXT,rollout_path TEXT,tokens_used INTEGER)",
-    )
-    .unwrap();
-    db.execute(
-        "INSERT INTO threads VALUES('notified',?,NULL,12345)",
-        [temp.0.to_str().unwrap()],
-    )
-    .unwrap();
+    transcript(&root, &temp.0, "Codex", ONE);
     fs::write(temp.0.join("session.json"),serde_json::to_vec(&json!({"version":1,"id":"a".repeat(32),"stopped":true,"provider":"Codex","directory":temp.0,"auth_root":root,"executable":fixture("fixture"),"telemetry":true})).unwrap()).unwrap();
     let q = json!({"action":"poll","session":temp.0,"root":root,"account":true});
     let o = run(&["usage"], &serde_json::to_vec(&q).unwrap());
@@ -899,9 +916,8 @@ fn provider_usage_without_conversation_and_codex_notification_binding() {
     assert_eq!(v["provider_usage"]["windows"][1]["used"], 60);
     assert_eq!(v["account"]["plan"], "prolite");
     assert_eq!(v["provider_usage"]["lifetime_tokens"], 99999);
-    let payload =
-        json!({"type":"agent-turn-complete","thread-id":"notified","input-messages":["SECRET"]})
-            .to_string();
+    let payload = json!({"type":"agent-turn-complete","thread-id":ONE,"input-messages":["SECRET"]})
+        .to_string();
     assert!(run(
         &["telemetry", "codex", temp.0.to_str().unwrap(), &payload],
         b""
@@ -1103,30 +1119,15 @@ fn quick_can_be_kept_without_restart_and_survives_reattach() {
 fn current_history_uses_session_identity_for_both_providers() {
     for provider in ["Claude", "Codex"] {
         let t = Temp::new();
-        let transcript = t.0.join("conversation.jsonl");
+        let transcript = transcript(&t.0, &t.0, provider, ONE);
         fs::write(
             t.0.join("session.json"),
             serde_json::to_vec(&json!({
-                "version":1,"id":"a".repeat(32),"provider":provider,"stopped":true,"auth_root":t.0
+                "version":1,"id":"a".repeat(32),"provider":provider,"stopped":true,"directory":t.0,"auth_root":t.0
             }))
             .unwrap(),
         )
         .unwrap();
-        fs::write(&transcript, if provider == "Claude" {
-            "{\"sessionId\":\"current\",\"type\":\"user\",\"message\":{\"content\":\"hello\"}}\n"
-        } else {
-            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"current\"}}\n"
-        }).unwrap();
-        if provider == "Codex" {
-            let db = rusqlite::Connection::open(t.0.join("state_5.sqlite")).unwrap();
-            db.execute_batch("CREATE TABLE threads (id TEXT, cwd TEXT, rollout_path TEXT);")
-                .unwrap();
-            db.execute(
-                "INSERT INTO threads VALUES ('current', ?1, ?2)",
-                rusqlite::params![t.0.to_str().unwrap(), transcript.to_str().unwrap()],
-            )
-            .unwrap();
-        }
         let query = json!({"action":"current","session":t.0});
         // Even with a local transcript, an unbound session must not guess.
         assert!(!run(&["history"], &serde_json::to_vec(&query).unwrap())
@@ -1134,13 +1135,16 @@ fn current_history_uses_session_identity_for_both_providers() {
             .success());
         fs::write(
             t.0.join("telemetry.json"),
-            serde_json::to_vec(&json!({"id":"current","path":transcript})).unwrap(),
+            serde_json::to_vec(&json!({"id":ONE,"path":transcript})).unwrap(),
         )
         .unwrap();
         let value = history(query.clone());
-        assert_eq!(value["entry"]["id"], "current");
+        assert_eq!(value["entry"]["id"], ONE);
         assert_eq!(value["entry"]["provider"], provider);
-        assert_eq!(value["entry"]["path"], transcript.to_str().unwrap());
+        assert_eq!(
+            value["entry"]["path"],
+            json!(fs::canonicalize(transcript.clone()).unwrap())
+        );
         fs::write(
             &transcript,
             "{\"sessionId\":\"other\",\"type\":\"session_meta\",\"payload\":{\"id\":\"other\"}}\n",
@@ -1156,6 +1160,8 @@ fn current_history_uses_session_identity_for_both_providers() {
 fn conversation_notes_resume_isolate_and_reject_stale_saves() {
     let t = Temp::new();
     for provider in ["Claude", "Codex"] {
+        transcript(&t.0, &t.0, provider, ONE);
+        transcript(&t.0, &t.0, provider, TWO);
         let a = t.0.join(format!("{provider}-a"));
         let b = t.0.join(format!("{provider}-b"));
         for path in [&a, &b] {
@@ -1163,7 +1169,7 @@ fn conversation_notes_resume_isolate_and_reject_stale_saves() {
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
             fs::write(
                 path.join("session.json"),
-                json!({"version":1,"id":"00000000000000000000000000000000","provider":provider,"auth_root":t.0,"stopped":true}).to_string(),
+                json!({"version":1,"id":"00000000000000000000000000000000","provider":provider,"directory":t.0,"auth_root":t.0,"stopped":true}).to_string(),
             )
             .unwrap();
         }
@@ -1173,7 +1179,7 @@ fn conversation_notes_resume_isolate_and_reject_stale_saves() {
         let callback = if provider == "Claude" {
             run(
                 &["telemetry", "claude", a.to_str().unwrap()],
-                br#"{"session_id":"conversation-one"}"#,
+                json!({"session_id":ONE}).to_string().as_bytes(),
             )
         } else {
             run(
@@ -1181,7 +1187,7 @@ fn conversation_notes_resume_isolate_and_reject_stale_saves() {
                     "telemetry",
                     "codex",
                     a.to_str().unwrap(),
-                    r#"{"thread-id":"conversation-one"}"#,
+                    &json!({"thread-id":ONE}).to_string(),
                 ],
                 b"",
             )
@@ -1192,11 +1198,7 @@ fn conversation_notes_resume_isolate_and_reject_stale_saves() {
         let original = request("note-read", json!({"session":a}));
         assert_eq!(original["pending"], false);
         assert!(!a.join("pending-note.json").exists());
-        fs::write(
-            b.join("telemetry.json"),
-            json!({"id":"conversation-one"}).to_string(),
-        )
-        .unwrap();
+        fs::write(b.join("telemetry.json"), json!({"id":ONE}).to_string()).unwrap();
         let resumed = request("note-read", json!({"session":b}));
         assert_eq!(resumed["text"], "한글 TODO");
         assert_eq!(resumed["identity"], original["identity"]);
@@ -1206,11 +1208,7 @@ fn conversation_notes_resume_isolate_and_reject_stale_saves() {
         );
         let stale = run(&["manager","note-save"], &serde_json::to_vec(&json!({"session":a,"identity":original["identity"],"revision":original["revision"],"text":"stale"})).unwrap());
         assert!(!stale.status.success());
-        fs::write(
-            b.join("telemetry.json"),
-            json!({"id":"conversation-two"}).to_string(),
-        )
-        .unwrap();
+        fs::write(b.join("telemetry.json"), json!({"id":TWO}).to_string()).unwrap();
         assert_eq!(request("note-read", json!({"session":b}))["text"], "");
         // An open editor is pinned to the original conversation.
         assert_eq!(
@@ -1223,15 +1221,11 @@ fn conversation_notes_resume_isolate_and_reject_stale_saves() {
         assert_eq!(request("note-read", json!({"session":b}))["text"], "");
         fs::write(
             b.join("session.json"),
-            json!({"version":1,"id":"00000000000000000000000000000000","provider":provider,"auth_root":t.0.join("other-profile"),"stopped":true})
+            json!({"version":1,"id":"00000000000000000000000000000000","provider":provider,"directory":t.0,"auth_root":t.0.join("other-profile"),"stopped":true})
                 .to_string(),
         )
         .unwrap();
-        fs::write(
-            b.join("telemetry.json"),
-            json!({"id":"conversation-one"}).to_string(),
-        )
-        .unwrap();
+        fs::write(b.join("telemetry.json"), json!({"id":ONE}).to_string()).unwrap();
         assert_eq!(request("note-read", json!({"session":b}))["text"], "");
     }
 }
@@ -1239,20 +1233,17 @@ fn conversation_notes_resume_isolate_and_reject_stale_saves() {
 #[test]
 fn legacy_notes_migrate_without_overwriting_existing_conversation_notes() {
     let t = Temp::new();
+    transcript(&t.0, &t.0, "Claude", ONE);
     for name in ["a", "b"] {
         let path = t.0.join(name);
         fs::create_dir(&path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(
             path.join("session.json"),
-            json!({"version":1,"id":"00000000000000000000000000000000","provider":"Claude","auth_root":t.0,"stopped":true}).to_string(),
+            json!({"version":1,"id":"00000000000000000000000000000000","provider":"Claude","directory":t.0,"auth_root":t.0,"stopped":true}).to_string(),
         )
         .unwrap();
-        fs::write(
-            path.join("telemetry.json"),
-            json!({"id":"same"}).to_string(),
-        )
-        .unwrap();
+        fs::write(path.join("telemetry.json"), json!({"id":ONE}).to_string()).unwrap();
         fs::write(path.join("note.json"), json!({"text":name}).to_string()).unwrap();
     }
     assert_eq!(
@@ -1278,9 +1269,15 @@ fn interrupted_sessions_survive_missing_runtime_and_can_be_dismissed() {
     until(&mut c, b"READY");
     let daemon = s.status()["daemon_pid"].as_i64().unwrap() as i32;
     let id = "11111111-2222-3333-4444-555555555555";
+    let file = s.path.join("session.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    m["provider"] = json!("Claude");
+    m["auth_root"] = json!(s._temp.0);
+    fs::write(file, m.to_string()).unwrap();
+    transcript(&s._temp.0, &s._temp.0, "Claude", id);
     fs::write(
         s.path.join("note-binding.json"),
-        json!(["Fake", s._temp.0, id]).to_string(),
+        json!(["Claude", s._temp.0, id]).to_string(),
     )
     .unwrap();
     // Only the daemon created by this test is signalled.
@@ -1323,15 +1320,19 @@ fn interrupted_duplicates_retire_only_with_matching_live_conversation() {
         assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
         wait(|| old.status()["state"] == "interrupted");
         let id = "aaaaaaaa-2222-3333-4444-555555555555";
+        let profile = old._temp.0.to_str().unwrap();
+        transcript(&old._temp.0, &old._temp.0, provider, id);
+        transcript(&old._temp.0, &old._temp.0, provider, TWO);
         let update = |s: &Session, provider: &str, auth: &str, id: Value| {
             let file = s.path.join("session.json");
             let mut v: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            v["directory"] = json!(old._temp.0);
             v["provider"] = json!(provider);
             v["auth_root"] = json!(auth);
             v["resume_id"] = id;
             fs::write(file, v.to_string()).unwrap();
         };
-        update(&old, provider, "/tmp/profile-a", json!(id));
+        update(&old, provider, profile, json!(id));
         fs::write(old.path.join("pending-note.json"), "retained note").unwrap();
         let list = || {
             request(
@@ -1343,12 +1344,12 @@ fn interrupted_duplicates_retire_only_with_matching_live_conversation() {
         // Unknown UUID, another profile/provider, or another conversation
         // must not retire the interrupted entry.
         for (p, auth, conversation) in [
-            (provider, "/tmp/profile-a", Value::Null),
+            (provider, profile, Value::Null),
             (provider, "/tmp/profile-b", json!(id)),
-            ("Other", "/tmp/profile-a", json!(id)),
+            ("Other", profile, json!(id)),
             (
                 provider,
-                "/tmp/profile-a",
+                profile,
                 json!("bbbbbbbb-2222-3333-4444-555555555555"),
             ),
         ] {
@@ -1356,7 +1357,7 @@ fn interrupted_duplicates_retire_only_with_matching_live_conversation() {
             assert_eq!(list()["sessions"].as_array().unwrap().len(), 2);
             assert!(!old.path.join("closure.json").exists());
         }
-        update(&live, provider, "/tmp/profile-a", json!(id.to_uppercase()));
+        update(&live, provider, profile, json!(id.to_uppercase()));
         // Don't race an explicit recovery already in progress.
         let guard = fs::File::create(old.path.join("recovery.lock")).unwrap();
         use std::os::fd::AsRawFd;
@@ -1446,4 +1447,161 @@ fn control_timeout_with_live_daemon_lock_is_not_recoverable() {
     let v: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(v["status"]["state"], "unavailable");
     wait(|| s.status()["state"] == "running");
+}
+
+fn recovery_fixture(provider: &str) -> Temp {
+    let t = Temp::new();
+    fs::write(
+        t.0.join("session.json"),
+        json!({"version":1,"id":"a".repeat(32),
+        "provider":provider,"auth_root":t.0,"directory":t.0,"created_at":1,
+        "stopped":true,"interrupted":true,"last_output_at":10})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(t.0.join("events.jsonl"), "").unwrap();
+    t
+}
+fn recover(t: &Temp) -> Value {
+    let list = request(
+        "list-live",
+        json!({"root":"","extra":[t.0],"include_interrupted":true}),
+    );
+    assert_eq!(list["sessions"].as_array().unwrap().len(), 1);
+    list["sessions"][0]["resume_id"].clone()
+}
+fn notify_id(t: &Temp, provider: &str, id: &str) {
+    let dir = t.0.to_str().unwrap();
+    let out = if provider == "Codex" {
+        run(
+            &[
+                "telemetry",
+                "codex",
+                dir,
+                &json!({"thread-id":id}).to_string(),
+            ],
+            b"",
+        )
+    } else {
+        run(&["telemetry","claude",dir],json!({"session_id":id,"transcript_path":t.0.join(format!("projects/test/{id}.jsonl"))}).to_string().as_bytes())
+    };
+    assert!(out.status.success());
+}
+
+#[test]
+fn invalid_callbacks_never_replace_verified_identity_or_bind_pending_notes() {
+    for provider in ["Codex", "Claude"] {
+        let t = recovery_fixture(provider);
+        let telemetry = t.0.join("telemetry.json");
+        let note = t.0.join("note-binding.json");
+        notify_id(&t, provider, TWO);
+        assert!(!telemetry.exists() && !note.exists());
+        transcript(&t.0, &t.0, provider, ONE);
+        notify_id(&t, provider, ONE);
+        let before = (fs::read(&telemetry).unwrap(), fs::read(&note).unwrap());
+        let other = Temp::new();
+        transcript(&t.0, &other.0, provider, TWO);
+        notify_id(&t, provider, TWO);
+        let file = transcript(&t.0, &t.0, provider, TWO);
+        if provider == "Codex" {
+            let c = rusqlite::Connection::open(t.0.join("state_5.sqlite")).unwrap();
+            c.execute("UPDATE threads SET archived=1 WHERE id=?", [TWO])
+                .unwrap();
+            notify_id(&t, provider, TWO);
+            c.execute(
+                "UPDATE threads SET archived=0,source='subagent' WHERE id=?",
+                [TWO],
+            )
+            .unwrap();
+        } else {
+            fs::write(
+                file,
+                json!({"type":"assistant","sessionId":TWO,"cwd":t.0,"isSidechain":true})
+                    .to_string(),
+            )
+            .unwrap();
+        }
+        notify_id(&t, provider, TWO);
+        assert_eq!(
+            before,
+            (fs::read(&telemetry).unwrap(), fs::read(&note).unwrap())
+        );
+        fs::write(&telemetry, json!({"id":TWO}).to_string()).unwrap();
+        assert_eq!(recover(&t), ONE);
+        fs::write(&note, json!([provider, other.0, ONE]).to_string()).unwrap();
+        assert!(recover(&t).is_null());
+        let session = t.0.join("session.json");
+        let mut m: Value = serde_json::from_slice(&fs::read(&session).unwrap()).unwrap();
+        m["resume_id"] = json!(ONE);
+        fs::write(session, m.to_string()).unwrap();
+        assert_eq!(recover(&t), ONE);
+    }
+}
+
+#[test]
+fn codex_notice_requires_unique_same_project_final_answer_during_session() {
+    let t = recovery_fixture("Codex");
+    fs::write(
+        t.0.join("telemetry.json"),
+        json!({"id":"cccccccc-2222-3333-4444-555555555555"}).to_string(),
+    )
+    .unwrap();
+    let body = "한글 복구 검증 ".repeat(10);
+    fs::write(
+        t.0.join("events.jsonl"),
+        format!("{}\n", json!({"seq":1,"body":format!("{body}…")})),
+    )
+    .unwrap();
+    let c = rusqlite::Connection::open(t.0.join("thread_history_1.sqlite")).unwrap();
+    c.execute_batch("CREATE TABLE thread_items(thread_id TEXT,item_type TEXT,item_json TEXT,created_at_ms INTEGER)").unwrap();
+    for id in [ONE, TWO] {
+        transcript(&t.0, &t.0, "Codex", id);
+        let msg = json!({"phase":"final_answer","text":format!("{body}result")}).to_string();
+        c.execute(
+            "INSERT INTO thread_items VALUES(?,'agentMessage',?,500)",
+            [id, &msg],
+        )
+        .unwrap();
+    }
+    assert!(recover(&t).is_null());
+    c.execute(
+        "UPDATE thread_items SET created_at_ms=5000 WHERE thread_id=?",
+        [ONE],
+    )
+    .unwrap();
+    assert_eq!(recover(&t), ONE);
+    c.execute(
+        "UPDATE thread_items SET created_at_ms=5000 WHERE thread_id=?",
+        [TWO],
+    )
+    .unwrap();
+    assert!(recover(&t).is_null());
+}
+
+#[test]
+fn invalid_explicit_resume_is_rejected_before_creating_session() {
+    let t = Temp::new();
+    for (provider, flag) in [("Claude", "--resume"), ("Codex", "resume")] {
+        let target = t.0.join("replacement");
+        let query = json!({"provider":provider,"directory":t.0,"session":target,
+            "executable":fixture("fixture"),"args":[flag,ONE],"resume_id":ONE});
+        let mut child = Command::new(BIN)
+            .args(["manager", "start"])
+            .env("CODEX_HOME", &t.0)
+            .env("CLAUDE_CONFIG_DIR", &t.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(query.to_string().as_bytes())
+            .unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stdout).contains("Cannot verify"));
+        assert!(!target.exists());
+    }
 }

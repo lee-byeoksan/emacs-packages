@@ -278,39 +278,26 @@ fn bound_entry(
     q: &Value,
     metadata: &Value,
     telemetry: &Value,
-    root: &Path,
     discover_live: bool,
+    use_binding: bool,
 ) -> Option<Value> {
-    if metadata["provider"] == "Claude" {
-        if telemetry["id"].is_string() && telemetry["path"].is_string() {
-            return Some(
-                json!({"provider":"Claude","id":telemetry["id"],"path":telemetry["path"]}),
-            );
-        }
-    } else if let Some(id) = telemetry["id"].as_str() {
-        if let Ok(db) = Connection::open_with_flags(
-            root.join("state_5.sqlite"),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        ) {
-            let _ = db.busy_timeout(Duration::from_millis(300));
-            if let Ok(entry) = db.query_row(
-                "SELECT cwd, rollout_path FROM threads WHERE id=?",
-                [id],
-                |row| {
-                    let dir: String = row.get(0)?;
-                    let file: Option<String> = row.get(1)?;
-                    Ok(json!({"provider":"Codex","id":id,"directory":dir,"path":file}))
-                },
-            ) {
-                return Some(entry);
-            }
-        }
-    }
-    if discover_live {
-        discover(q, metadata).ok().flatten()
+    let entry = if use_binding {
+        crate::identity::bound(Path::new(q["session"].as_str()?), metadata, telemetry)
     } else {
-        None
-    }
+        telemetry["id"]
+            .as_str()
+            .and_then(|id| crate::identity::verify(metadata, id, telemetry["path"].as_str()))
+            .or_else(|| crate::identity::verify(metadata, metadata["resume_id"].as_str()?, None))
+    };
+    entry.or_else(|| {
+        if !discover_live {
+            return None;
+        }
+        let live = discover(q, metadata).ok()??;
+        let entry = crate::identity::verify(metadata, live["id"].as_str()?, live["path"].as_str())?;
+        (fs::canonicalize(live["path"].as_str()?).ok()? == Path::new(entry["path"].as_str()?))
+            .then_some(entry)
+    })
 }
 pub fn observe(path: &Path, metadata: &Value) -> Value {
     observe_inner(path, metadata, true)
@@ -320,31 +307,9 @@ pub fn history_entry(path: &Path) -> Result<Value> {
     let root = Path::new(string(&metadata, "auth_root")?);
     let telemetry = read_json(&path.join("telemetry.json"), 16384).unwrap_or(Value::Null);
     let q = json!({"session":path,"root":root});
-    let entry = bound_entry(&q, &metadata, &telemetry, root, true)
-        .ok_or_else(|| error("Current conversation is not identified yet; retry after the CLI saves a turn. Use C-c a o to choose another saved conversation."))?;
-    if !entry["path"]
-        .as_str()
-        .is_some_and(|p| Path::new(p).is_file())
-    {
-        return Err(error(
-            "Current conversation has no readable transcript yet; retry after the CLI saves it",
-        ));
-    }
-    // History identity must not depend on token counters or quota schemas.
-    let head = records(Path::new(string(&entry, "path")?), false)?;
-    let matches = head.iter().any(|v| {
-        if metadata["provider"] == "Codex" {
-            v["type"] == "session_meta" && v["payload"]["id"] == entry["id"]
-        } else {
-            v["sessionId"] == entry["id"] && v["isSidechain"] != true
-        }
-    });
-    if !matches {
-        return Err(error(
-            "Current conversation transcript identity could not be verified",
-        ));
-    }
-    Ok(entry)
+    // All candidates, including live writers, have already passed transcript checks.
+    bound_entry(&q, &metadata, &telemetry, true, true)
+        .ok_or_else(|| error("Current conversation is not identified yet; retry after the CLI saves a turn. Use C-c a o to choose another saved conversation."))
 }
 pub fn summary(path: &Path, metadata: &Value) -> Value {
     let v = observe_inner(path, metadata, false);
@@ -358,7 +323,7 @@ fn observe_inner(path: &Path, metadata: &Value, discover_live: bool) -> Value {
     };
     let telemetry = read_json(&path.join("telemetry.json"), 16384).unwrap_or(Value::Null);
     let q = json!({"session":path,"root":root});
-    let mut v = bound_entry(&q, metadata, &telemetry, Path::new(root), discover_live)
+    let mut v = bound_entry(&q, metadata, &telemetry, discover_live, false)
         .and_then(|entry| {
             if let Some(id) = entry["id"].as_str() {
                 let _ = crate::notes::remember(path, id);
@@ -367,7 +332,8 @@ fn observe_inner(path: &Path, metadata: &Value, discover_live: bool) -> Value {
         })
         .unwrap_or(json!({"state":"waiting"}));
     v["source"] = json!("automatic");
-    if metadata["provider"] == "Claude" {
+    if metadata["provider"] == "Claude" && telemetry["id"].is_string() && v["id"] == telemetry["id"]
+    {
         for key in ["context_percent", "context_limit"] {
             if telemetry[key].is_number() {
                 v[key] = telemetry[key].clone();
@@ -457,7 +423,10 @@ pub fn dispatch(q: &Value) -> Result<Value> {
         obj.remove("account");
     }
     let observed = observe(path, &metadata);
-    let mut usage = if metadata["provider"] == "Claude" && telemetry["id"].is_string() {
+    let mut usage = if metadata["provider"] == "Claude"
+        && telemetry["id"].is_string()
+        && observed["id"] == telemetry["id"]
+    {
         telemetry.clone()
     } else {
         observed.clone()

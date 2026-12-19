@@ -111,17 +111,11 @@ pub fn dispatch(q: &Value, write: bool) -> Result<Value> {
         }
         Some(expected)
     } else {
-        let telemetry = read_json(&path.join("telemetry.json"), 16384).unwrap_or(Value::Null);
-        let entry = if telemetry["id"].as_str().is_some_and(|s| !s.is_empty()) {
-            telemetry
-        } else {
-            crate::usage::history_entry(path).unwrap_or(Value::Null)
-        };
-        if let Some(id) = entry["id"].as_str() {
-            Some(identity(&metadata, id)?)
-        } else {
-            read_json(&path.join("note-binding.json"), 16384).ok()
-        }
+        let entry = crate::usage::history_entry(path).unwrap_or_default();
+        entry["id"]
+            .as_str()
+            .map(|id| identity(&metadata, id))
+            .transpose()?
     };
     let _lock = lock(&path.join("note.lock"), false)?;
     let file = pending(path)?;

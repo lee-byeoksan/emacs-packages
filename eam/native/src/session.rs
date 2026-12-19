@@ -172,29 +172,7 @@ fn rename(q: &Value) -> Result<Value> {
     save(&path.join("display.json"), &json!({"name":label}))?;
     info(path)
 }
-fn recovery_id(path: &Path, metadata: &Value) -> Value {
-    let telemetry = read_json(&path.join("telemetry.json"), 16384).unwrap_or(Value::Null);
-    let binding = read_json(&path.join("note-binding.json"), 16384).unwrap_or(Value::Null);
-    [
-        telemetry["id"].clone(),
-        binding[2].clone(),
-        metadata["resume_id"].clone(),
-    ]
-    .into_iter()
-    .find(|v| {
-        v.as_str().is_some_and(|id| {
-            id.len() == 36
-                && id.bytes().enumerate().all(|(i, c)| {
-                    if [8, 13, 18, 23].contains(&i) {
-                        c == b'-'
-                    } else {
-                        c.is_ascii_hexdigit()
-                    }
-                })
-        })
-    })
-    .unwrap_or(Value::Null)
-}
+pub(crate) use crate::identity::recovery_id;
 
 fn conversation_key(entry: &Value) -> Option<(String, String, String)> {
     Some((
@@ -217,7 +195,12 @@ fn retire_duplicate(
     }
     for p in [path, replacement] {
         let mut metadata = session(p)?;
-        metadata["resume_id"] = recovery_id(p, &metadata);
+        // A notification match can suggest a resume target, but cannot
+        // permanently retire a record without a verified direct binding.
+        let t = read_json(&p.join("telemetry.json"), 16384).unwrap_or_default();
+        metadata["resume_id"] = crate::identity::bound(p, &metadata, &t)
+            .map(|v| v["id"].clone())
+            .unwrap_or_default();
         if conversation_key(&metadata).as_ref() != Some(expected) {
             return Err(error(
                 "Conversation identity changed during duplicate check",
@@ -287,6 +270,31 @@ pub fn start(q: &Value) -> Result<Value> {
             "Absolute CLI executable and existing directory required",
         ));
     }
+    let auth_root = crate::account::launch_root(q["provider"].as_str().unwrap_or(""), &dir);
+    if !q["resume_id"].is_null() {
+        let id = string(q, "resume_id")?;
+        let flag = if q["provider"] == "Codex" {
+            "resume"
+        } else {
+            "--resume"
+        };
+        if !q["args"]
+            .as_array()
+            .is_some_and(|args| args.ends_with(&[json!(flag), json!(id)]))
+        {
+            return Err(error("Resume argument does not match conversation ID"));
+        }
+        let profile = json!({"provider":q["provider"],"auth_root":auth_root,"directory":dir});
+        if crate::identity::verify(&profile, id, None).is_none() {
+            return Err(error("Cannot verify saved conversation for this project and profile; use the resume picker"));
+        }
+        if let Some(old) = recovery {
+            let original = session(old)?;
+            if original["auth_root"] != profile["auth_root"] || recovery_id(old, &original) != id {
+                return Err(error("Conversation changed; refresh the session list"));
+            }
+        }
+    }
     let backend = q["backend"].as_str().unwrap_or("pty");
     if backend != "pty" {
         return Err(error("Unknown backend"));
@@ -302,7 +310,7 @@ pub fn start(q: &Value) -> Result<Value> {
     let id = unique();
     fs::write(runtime.join("owner"), &id)?;
     let raw = q["raw_recording"] == true;
-    let v = json!({"version":1,"id":id,"provider":q["provider"],"backend":backend,"engine":"native","created_at":now(),"executable":exe,"telemetry":q["telemetry"]==true,"auth_root":crate::account::launch_root(q["provider"].as_str().unwrap_or(""), &dir),"directory":dir,"runtime":runtime,"archive":if raw{json!(path.join("output.ansi"))}else{Value::Null},"events":path.join("events.jsonl")});
+    let v = json!({"version":1,"id":id,"provider":q["provider"],"backend":backend,"engine":"native","created_at":now(),"executable":exe,"telemetry":q["telemetry"]==true,"auth_root":auth_root,"directory":dir,"runtime":runtime,"archive":if raw{json!(path.join("output.ansi"))}else{Value::Null},"events":path.join("events.jsonl")});
     let mut v = v;
     if q["provider"] == "Claude" {
         v["auth_root_override"] =

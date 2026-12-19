@@ -8,6 +8,7 @@ mod common;
 mod editor;
 mod events;
 mod history;
+mod identity;
 mod notes;
 mod providers;
 mod quota;
