@@ -41,7 +41,7 @@ Emacs가 아닌 **터미널 앱**에서 실행한다.
 
 ### Ubuntu / Debian / Ubuntu 기반 WSL2
 
-Linux 터미널에서 실행한다. WSL2에서는 Windows 쪽이 아닌 WSL 배포판 안에 설치하며, Emacs도 해당 Linux 환경에서 실행한다. Windows 네이티브는 현재 EAM PTY 빌드 대상이 아니다.
+Linux 터미널에서 실행한다. WSL2에서는 Windows 쪽이 아닌 WSL 배포판 안에 설치하며, Emacs도 해당 Linux 환경에서 실행한다. 이 절은 로컬 Emacs용이다. Windows를 원격 머신으로 쓰려면 [Windows 네이티브 설치](remote-access.md#windows-네이티브-설치)를 따른다.
 
 ```sh
 sudo apt update

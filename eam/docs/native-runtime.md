@@ -68,3 +68,13 @@ CLI의 `EDITOR`·`VISUAL`에는 `/tmp/eam-<id>/editor`라는 단일 실행 경�
 ## 검증 경계
 
 현행 실행·설치 검사와 과거 측정은 [검증 요약](validation.md)에 모은다. 구버전 Python 성능 수치를 Rust의 성능으로 사용하지 않는다. 실행 중인 옛 데몬에는 코드 재로드만으로 프로토콜 변경이 적용되지 않으며, 필요한 경우 정상 종료 후 새 세션 또는 저장 대화 재개로 전환한다.
+
+## 원격 머신 관리 데몬
+
+Windows 네이티브 대상은 `native/windows`의 .NET 10 실행 파일을 쓴다. 사용자별 작업에서 ConPTY로 CLI를 실행하고 현재 사용자 전용 named pipe로 제어한다. 하나의 프로세스가 터미널까지 소유하므로 활성 CLI가 있으면 업데이트를 거부한다. SSH 관리 요청은 같은 host_protocol 1을 사용한다.
+
+`host_daemon.rs`는 macOS·Windows(WSL2)·Linux용 머신 관리 프로세스와 Unix socket 클라이언트다. `host-daemon start/status/stop/run`으로 생명주기를 제어하고 `host ACTION`의 JSON 요청을 `host-worker ACTION`에 전달한다. worker는 기존 `host.rs`와 session manager를 호출한다. provider 계정 환경은 worker별로 격리하며 세션별 PTY 데몬은 관리 데몬의 종료·재시작과 독립적으로 유지된다. `host-attach`는 관리 소켓을 통하지 않고 해당 세션 PTY에 직접 연결한다. 설치·명령·프로토콜 제한은 [원격 접속](remote-access.md)의 관리 데몬 절을 따른다.
+
+## 단일 파일 원격 설치기
+
+`scripts/build-host-installer.py`는 대상 runtime과 `host-installer.sh.in`을 합쳐 실행 가능한 `.run` 파일을 생성한다. 추출한 runtime의 `installation.rs`가 사용자별 설치 manifest, 버전별 바이너리, public symlink와 제거 스크립트를 관리한다. 모든 설치본 프로세스는 수명 동안 shared lease를 보유하며 제거는 exclusive lease를 요구한다. 업데이트는 기존 버전을 보존하고 관리 데몬만 교체한다. `common::runtime_exe`는 실제 실행 파일 경로를 고정해 실행 중인 프로세스가 symlink 변경 후 다른 버전의 worker/callback을 호출하지 않도록 한다. 설치 방법과 지원 범위는 [원격 접속](remote-access.md#머신-준비)을 따른다.

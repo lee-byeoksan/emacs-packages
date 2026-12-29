@@ -26,4 +26,5 @@ if [ ! -x "$emacs_binary" ]; then emacs_binary="$(command -v emacs)"; fi
   -l "$project_dir/tests/worktree-test.el" \
   -l "$project_dir/tests/pty-backend-test.el" \
   -l "$project_dir/tests/terminal-display-test.el" \
+  -l "$project_dir/tests/host-test.el" \
   -f ert-run-tests-batch-and-exit

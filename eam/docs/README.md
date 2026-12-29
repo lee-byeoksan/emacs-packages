@@ -5,7 +5,7 @@
 ## 사용·설치
 
 - [사용 안내](user-guide.md): M-x, 키, 세션·history·worktree 사용 흐름.
-- [원격 접속](remote-access.md): Rust 웹 서버 실행, Tailscale, PC·모바일 제어권 전환.
+- [원격 접속](remote-access.md): SSH macOS·Windows(네이티브 또는 WSL2)·Linux 세션 관리, Rust 웹 서버, Tailscale, PC·모바일 제어권 전환.
 - [패키지 설치](package-testing.md): use-package, 로컬 로드, 배포 및 설치 테스트.
 - [업데이트·복구](setup-and-updates.md): 지원 환경과 문제 확인 순서.
 

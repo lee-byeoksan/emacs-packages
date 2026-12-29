@@ -329,9 +329,9 @@ pub fn start(q: &Value) -> Result<Value> {
     };
     save(
         &runtime.join("launch.json"),
-        &json!({"executable":exe,"args":args,"editor":path.join("editor.json")}),
+        &json!({"executable":exe,"args":args,"editor":path.join("editor.json"),"remote_editor":q["remote_editor"]==true}),
     )?;
-    let binary = std::env::current_exe()?;
+    let binary = runtime_exe()?;
     let log = fs::File::create(runtime.join("daemon.log"))?;
     let mut c = Command::new(&binary);
     c.arg("daemon")
@@ -395,6 +395,17 @@ pub fn stop(path: &Path) -> Result<Value> {
     }
     Err(error("PTY stop not verified"))
 }
+/// SSH owns the display PTY; no local Emacs endpoint is exported to the host.
+pub fn attach_remote(path: &Path) -> Result<()> {
+    let v = session(path)?;
+    let _lease = lock(&path.join("attach.lock"), true)?;
+    let state = status(path)?;
+    if state["state"] != "running" || state["attached_clients"].as_u64() != Some(0) {
+        return Err(error("Session not available for attachment"));
+    }
+    transport::attach(Path::new(string(&v, "runtime")?), |_| Ok(()))
+}
+
 pub fn attach(args: &[String]) -> Result<()> {
     if args.len() != 4 {
         return Err(error("attach SESSION EMACSCLIENT SOCKET TOKEN"));

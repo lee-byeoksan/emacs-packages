@@ -9,6 +9,9 @@ mod editor;
 mod events;
 mod history;
 mod identity;
+mod host;
+mod host_daemon;
+mod installation;
 mod notes;
 mod providers;
 mod quota;
@@ -29,7 +32,13 @@ fn run() -> Result<i32> {
     }
     let a: Vec<String> = std::env::args().skip(1).collect();
     let cmd = a.first().map(String::as_str).unwrap_or("--version");
+    let _installation_lease = if cmd == "host-install" {
+        None
+    } else {
+        installation::lease()?
+    };
     match cmd {
+        "host-install" => emit(&installation::command(&a[1..])?)?,
         "--version" => {
             println!("eam-runtime {} protocol=1", env!("CARGO_PKG_VERSION"));
         }
@@ -38,6 +47,18 @@ fn run() -> Result<i32> {
                 a.get(1).ok_or_else(|| error("Missing action"))?,
                 &request()?,
             )?)?;
+        }
+        "host" => emit(&host_daemon::request(
+            a.get(1).ok_or_else(|| error("Missing host action"))?,
+            &request()?,
+        )?)?,
+        "host-worker" => emit(&host::dispatch(
+            a.get(1).ok_or_else(|| error("Missing host action"))?,
+            &request()?,
+        )?)?,
+        "host-daemon" => emit(&host_daemon::command(&a[1..])?)?,
+        "host-attach" => {
+            session::attach_remote(Path::new(a.get(1).ok_or_else(|| error("Missing session"))?))?
         }
         "attach" => session::attach(&a[1..])?,
         "serve" => serve::run(&a[1..])?,

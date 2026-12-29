@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# EAM self-extracting installer. The compressed runtime follows this script.
+set -euo pipefail
+umask 077
+usage() {
+  cat <<'HELP'
+EAM remote runtime installer (macOS / Linux / WSL2; matching CPU architecture required)
+Usage: bash PACKAGE.run [--prefix PATH] [--bin-dir PATH] [--root PATH] [--no-start]
+       bash PACKAGE.run --uninstall [--prefix PATH]
+Defaults: ~/.local/share/eam-host, ~/.local/bin, ~/.eam/persistent
+No sudo, Rust, Python, network access, SSH changes, or shell-profile edits required.
+Uninstall preserves records and refuses while installed runtime sessions are in use.
+HELP
+}
+case "${1:-}" in --help|-h) usage; exit 0;; esac
+mode=install
+options=()
+while (($#)); do
+  case "$1" in
+    --uninstall) mode=uninstall; shift ;;
+    --no-start) options+=("$1"); shift ;;
+    --prefix|--bin-dir|--root)
+      (($# >= 2)) || { echo "Missing value for $1" >&2; exit 2; }
+      options+=("$1" "$2"); shift 2 ;;
+    *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+case "$(uname -s)" in Linux) actual_os=linux;; Darwin) actual_os=darwin;; *) echo 'Use the installer on macOS, Linux or inside WSL2.' >&2; exit 1;; esac
+case "$(uname -m)" in x86_64|amd64) actual_arch=x86_64;; aarch64|arm64) actual_arch=aarch64;; *) echo 'Unsupported CPU architecture.' >&2; exit 1;; esac
+if [[ "$actual_os/$actual_arch" != '@PLATFORM@' ]]; then
+  echo "This package is for @PLATFORM@; detected $actual_os/$actual_arch." >&2
+  exit 1
+fi
+for command in awk tail gzip mktemp chmod; do
+  command -v "$command" >/dev/null || { echo "Required command not found: $command" >&2; exit 1; }
+done
+stage=$(mktemp -d "${TMPDIR:-/tmp}/eam-install.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+payload_line=$(awk '/^__EAM_PAYLOAD_BELOW__$/ {print NR + 1; exit}' "$0")
+[[ -n "$payload_line" ]] || { echo 'Missing installer payload.' >&2; exit 1; }
+tail -n +"$payload_line" "$0" | gzip -dc > "$stage/eam-runtime"
+if command -v sha256sum >/dev/null; then
+  checksum=$(sha256sum "$stage/eam-runtime"); checksum=${checksum%% *}
+elif command -v shasum >/dev/null; then
+  checksum=$(shasum -a 256 "$stage/eam-runtime"); checksum=${checksum%% *}
+else
+  echo 'sha256sum or shasum is required.' >&2; exit 1
+fi
+[[ "$checksum" == '@SHA256@' ]] || { echo 'Runtime checksum mismatch.' >&2; exit 1; }
+chmod 700 "$stage/eam-runtime"
+"$stage/eam-runtime" host-install "$mode" --release '@SHA256@' "${options[@]}"
+exit 0
+__EAM_PAYLOAD_BELOW__

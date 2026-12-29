@@ -58,7 +58,7 @@ pub fn claude(v: &Value) -> Value {
 }
 pub fn prepare(path: &Path, q: &Value, root: &Path) -> Result<Value> {
     let mut args = q["args"].as_array().cloned().unwrap_or_default();
-    let binary = std::env::current_exe()?;
+    let binary = runtime_exe()?;
     if q["provider"] == "Claude" {
         let mut original = Value::Null;
         for file in [

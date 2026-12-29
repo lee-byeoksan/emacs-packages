@@ -9,6 +9,15 @@ use std::{
     path::{Path, PathBuf},
 };
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+/// Resolve public symlinks once so updates never redirect a running process's workers.
+pub fn runtime_exe() -> Result<PathBuf> {
+    static EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(path) = EXE.get() {
+        return Ok(path.clone());
+    }
+    let path = fs::canonicalize(std::env::current_exe()?)?;
+    Ok(EXE.get_or_init(|| path).clone())
+}
 pub fn error(s: impl Into<String>) -> Box<dyn std::error::Error> {
     io::Error::other(s.into()).into()
 }

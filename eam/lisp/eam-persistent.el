@@ -94,9 +94,12 @@
   "Select a detached CLI to attach.  DIRECTORY is for programmatic callers.
 The running CLI is never restarted."
   (interactive)
-  (if (null directory)
-      (progn (require 'eam-app) (eam-sessions t))
-    (eam-persistent--attach directory)))
+  (let ((remote (eam-location--remote directory))
+        (selected (and (null directory) (eam-location--selected))))
+    (cond (remote (apply #'eam-host-attach remote))
+          (selected (apply #'eam-host-attach selected))
+          ((null directory) (require 'eam-app) (eam-sessions t))
+          (t (eam-persistent--attach directory)))))
 
 (defun eam-persistent--attach (directory)
   "Attach to the existing CLI stored in DIRECTORY."
@@ -241,18 +244,22 @@ The conversation, working directory, name and notes remain unchanged."
 ;;;###autoload
 (defun eam-quit (directory)
   "Explicitly stop the selected owned server, retaining its records."
-  (interactive (list (eam-session-context-directory)))
-  (when (yes-or-no-p (format "Stop persistent CLI in %s? " directory))
+  (interactive (list (unless (eam-location--selected) (eam-session-context-directory))))
+  (if-let* ((remote (if directory (eam-location--remote directory) (eam-location--selected))))
+      (apply #'eam-host-stop remote)
+    (when (yes-or-no-p (format "Stop persistent CLI in %s? " directory))
     (let ((result (eam-persistent--call
                    "stop" `((session . ,(expand-file-name directory))))))
       (unless (equal (alist-get 'state result) "stopped")
         (user-error "Stop could not be verified (%s); inspect with M-x eam-status"
                     (or (alist-get 'state result) "unknown")))
       (remhash (expand-file-name directory) eam-persistent--readers)
-      (message "Persistent CLI server stopped; disk records retained"))))
+      (message "Persistent CLI server stopped; disk records retained")))))
 (defun eam-session-context-directory ()
   "Resolve the selected row, CLI, draft or note to its EAM session."
-  (or (and (fboundp 'eam-session-list--at-point)
+  (or (when-let ((remote (eam-location--selected)))
+        (apply #'eam-location--path remote))
+      (and (fboundp 'eam-session-list--at-point)
            (alist-get 'session (eam-session-list--at-point)))
       eam-terminal-persistent-directory
       (bound-and-true-p eam-note--directory)

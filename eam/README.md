@@ -5,7 +5,7 @@ macOS Emacs에서 공식 Claude Code·Codex CLI를 기존 로그인으로 실행
 - [사용 매뉴얼](docs/user-guide.md): 명령·키·세션·history·worktree.
 - [새 기기 설치 준비](docs/setup-and-updates.md): 패키지 사용자용 Rust/C 빌드 도구 설치 명령과 문제 해결.
 - [설치와 use-package](docs/package-testing.md): 로컬 소스 또는 Git 설치.
-- [원격 접속](docs/remote-access.md): Tailscale·모바일 웹 터미널·제어권 전환.
+- [원격 접속](docs/remote-access.md): 단일 파일 설치기, SSH로 macOS·Windows(네이티브 또는 WSL2)·Linux 세션 관리, Tailscale·모바일 웹 터미널.
 - [문서 목차](docs/README.md): 구조·구현·설계 결정·검증·기능 조사.
 - [PRD](docs/PRD.md) / [로컬 HTML](docs/PRD.html).
 

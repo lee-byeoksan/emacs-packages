@@ -217,12 +217,14 @@ fn spawn(v: &Value, mut s: libc::winsize) -> Result<(Child, File)> {
     ] {
         c.env_remove(k);
     }
-    let editor = crate::editor::launcher(
-        Path::new(string(v, "runtime")?),
-        &std::env::current_exe()?,
-        Path::new(string(&launch, "editor")?),
-    )?;
-    c.env("EDITOR", &editor).env("VISUAL", &editor);
+    if launch["remote_editor"] != true {
+        let editor = crate::editor::launcher(
+            Path::new(string(v, "runtime")?),
+            &runtime_exe()?,
+            Path::new(string(&launch, "editor")?),
+        )?;
+        c.env("EDITOR", &editor).env("VISUAL", &editor);
+    }
     c.stdin(Stdio::from(slave.try_clone()?))
         .stdout(Stdio::from(slave.try_clone()?))
         .stderr(Stdio::from(slave));

@@ -697,3 +697,9 @@ detached 모두 대체 세션으로 인정한다. 기록과 노트는 삭제하�
 복구 대상과 대화 ID는 EAM 디스크 기록에서 찾는다. 기록 자체를 지웠거나, 구버전에서
 이미 정상 종료로 기록한 과거 항목의 종료 의도까지 소급해 알아낼 수는 없다. 대화 ID를
 확인하기 전에 중단됐다면 사용자가 CLI의 resume 목록에서 대화를 선택해야 한다.
+
+## 여러 머신의 세션
+
+처음에는 `M-x eam-host-check`에 macOS·Linux의 SSH 별칭이나 Windows OpenSSH용 `win:별칭`을 입력한다. Windows는 WSL 없이 Windows용 CLI와 `C:/src/app` 같은 경로를 사용한다. SSH 계정으로 Windows 데스크톱에 로그인한 상태여야 한다. 설치에 동의하면 Windows용 패키지는 로컬 .NET 10 SDK로 만들고, macOS·Linux용은 원격에서 Cargo로 빌드한다. 미리 만든 설치기는 `C-u M-x eam-host-install`에서 Windows는 ZIP, macOS·Linux는 .run을 선택한다. WSL2에 설치하려는 경우에만 `wsl:별칭`을 쓴다. 머신 목록의 `i`로 설치하거나 업데이트할 수 있다.
+
+macOS·Windows(네이티브 또는 WSL2)·Linux에서 eam으로 만든 세션은 `eam-host`로 관리한다. 호스트 사전 등록 없이 SSH 별칭·`user@host`·`/ssh:user@host:/path/`를 입력할 수 있다. 생성할 때마다 사용자 권한이 있는 임의의 작업 디렉터리를 선택하며, 목록은 프로젝트에 관계없이 해당 저장 루트의 EAM 세션 전체를 표시한다. `C-u M-x eam-host-sessions`로 다른 머신을 추가한다. `eam-host-check`로 연결을 확인하고, `eam-host-new`로 생성하며, `eam-host-sessions`에서 머신별 세션을 함께 조회한다. 실행 중인 행은 attach, 종료된 행은 기록된 대화 ID로 resume한다. 설정과 초기 지원 범위는 [원격 접속 문서](remote-access.md#원격-머신을-emacs에서-관리하기)를 따른다.

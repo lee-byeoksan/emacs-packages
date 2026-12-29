@@ -4,3 +4,5 @@
 /docs
 /var
 /lisp/eam-standalone.el
+/native/windows/bin
+/native/windows/obj

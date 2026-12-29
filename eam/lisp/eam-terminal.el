@@ -4,6 +4,7 @@
 (require 'eam-native)
 (require 'json)
 (require 'server)
+(require 'eam-location)
 (defcustom eam-record-terminal nil
   "Record raw terminal output and EAM input events for newly started sessions.
 Off by default.  Enable only when diagnosing terminal problems."
@@ -24,6 +25,8 @@ Changes apply to newly opened terminal buffers, including reattachments."
 (require 'eam-notifications)
 (cl-defstruct (eam-terminal (:constructor eam-terminal--session))
   input output process file input-file error name directory resume-id)
+(defvar eam-terminal--remote-display nil
+  "Dynamically non-nil when starting an SSH display without a local editor bridge.")
 (defvar-local eam-terminal--current nil)
 (defvar-local eam-terminal-persistent-directory nil
   "Persistent session metadata directory, or nil for an Emacs-owned CLI.")
@@ -333,9 +336,10 @@ REUSE retains the output buffer identity and the separate draft."
              (let ((coding-system-for-write 'utf-8-unix))
               (write-region "" nil (eam-terminal-input-file s) nil 'silent))
             (set-file-modes (eam-terminal-input-file s) #o600))
-          (let ((editor (eam-terminal--editor-command)))
-            (setenv "EDITOR" editor)
-            (setenv "VISUAL" editor))
+          (unless eam-terminal--remote-display
+            (let ((editor (eam-terminal--editor-command)))
+              (setenv "EDITOR" editor)
+              (setenv "VISUAL" editor)))
           ;; Keep native CLI configuration and slash commands. No prompt wrapper.
           (dolist (key '("ANTHROPIC_API_KEY" "ANTHROPIC_AUTH_TOKEN" "OPENAI_API_KEY" "CODEX_API_KEY"))
             (setenv key nil))
@@ -393,7 +397,7 @@ REUSE retains the output buffer identity and the separate draft."
                                           default-directory nil)))
          (path (directory-file-name directory)))
     (when (file-remote-p directory)
-      (user-error "EAM sessions require a local project directory"))
+      (eam-location--remote directory))
     (unless (file-directory-p directory)
       (when (or (file-exists-p path) (file-symlink-p path))
         (user-error "Path exists but is not a directory: %s" path))
@@ -406,18 +410,28 @@ REUSE retains the output buffer identity and the separate draft."
   "Start PROVIDER as a persistent CLI in DIRECTORY without submitting input."
   (setq provider (eam--provider-name provider))
   (require 'eam-persistent)
-  (if name (eam-persistent--start provider directory nil name)
-    (eam-persistent--start provider directory nil)))
+  (if-let ((remote (eam-location--remote directory)))
+      (eam-host-new (car remote) provider (cadr remote) name)
+    (if name (eam-persistent--start provider directory nil name)
+      (eam-persistent--start provider directory nil))))
 ;;;###autoload
 (defun eam-resume (provider directory &optional id name)
+  "Resume a conversation locally or an EAM-managed session on a TRAMP host."
+  (interactive
+   (if (eam-location--selected) (list nil nil)
+     (let ((use-dialog-box nil))
+       (list (eam--read-provider) (eam-terminal--read-project-directory) nil
+             (read-string "Session name (optional): ")))))
+  (let ((selected (and (null directory) (eam-location--selected)))
+        (remote (eam-location--remote directory)))
+    (cond (selected (apply #'eam-host-resume selected))
+          (remote (eam-host--resume-picker (car remote) provider id))
+          (t (eam-terminal--resume-local provider directory id name)))))
+
+(defun eam-terminal--resume-local (provider directory &optional id name)
   "Open the saved conversation picker for PROVIDER in DIRECTORY.
 Optional ID is a UUID for programmatic callers; NAME labels a new session.
 Known live resumes in this Emacs are selected instead of opened twice."
-  (interactive
-   (let ((use-dialog-box nil))
-     (list (eam--read-provider)
-           (eam-terminal--read-project-directory) nil
-           (read-string "Session name (optional): "))))
   (unless (member provider '("Claude" "Codex")) (user-error "Choose Claude or Codex"))
   (setq id (downcase (string-trim (or id ""))))
   (unless (or (string-empty-p id)

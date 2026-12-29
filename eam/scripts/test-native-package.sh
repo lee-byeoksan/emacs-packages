@@ -10,4 +10,4 @@ output="$(mktemp -d "$project_dir/var/packages/native.XXXXXX")"
 export EAM_PACKAGE_TAR="${1:-$(bash "$project_dir/scripts/build-package.sh" "$output")}"
 emacs_binary="${EAM_EMACS:-/Applications/Emacs.app/Contents/MacOS/Emacs}"
 if [ ! -x "$emacs_binary" ]; then emacs_binary="$(command -v emacs)"; fi
-"$emacs_binary" --batch -Q -l "$project_dir/tests/native-package-install.el"
+"$emacs_binary" --batch -Q --eval '(setq native-comp-enable-subr-trampolines nil)' -l "$project_dir/tests/native-package-install.el"

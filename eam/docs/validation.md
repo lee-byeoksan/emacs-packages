@@ -54,3 +54,50 @@ bash eam/scripts/test-native-package.sh > eam/var/validation/package.log 2>&1
 작업 중단과 CLI 종료는 다르며 강제 종료 뒤 자식 작업 잔존 반례가 있었다. [설계 결정](design-decisions.md)의 종료 경계를 따른다. 비텍스트 첨부·모든 provider 버전·인증 만료·한도 소진을 모두 검증했다고 주장하지 않는다. 실제 CLI가 자체 훅/직접 셸 뒤 모델 응답을 만들 수 있어, 앱이 추가 요청하지 않는 것과 전체 호출 0회도 구분한다.
 
 현재 남은 것은 Rust 장기 메모리·실제 GUI IME/트랙패드 체감, Claude 환경 전달 수정의 전후 비교, 복잡한 TUI 재연결 복원 범위다. 실행 로그는 `var/`에 남기고 새로 확인한 결론만 이 문서 또는 해당 기능 문서에 갱신한다.
+
+## SSH Linux·WSL2 세션 관리 — 2026-10-15
+
+macOS 로컬 환경에서 `eam-host`의 생성·목록·attach·resume 경로를 검증했다. Rust 회귀 테스트 45개 통과. 앱·세션 목록·PTY·터미널 표시·host ERT 묶음은 64개 통과, GUI 전용 2개 skip이다. Emacs의 테스트용 함수 대체가 native-comp trampoline을 생성하지 않도록 `native-comp-enable-subr-trampolines`를 nil로 설정했다.
+
+`tests/host-test.py`는 가짜 CLI와 실제 PTY로 동일 요청 재시도 시 PID 보존, 한글 왕복, 동시 attach 거부, SIGHUP 후 CLI 생존, 재접속, 종료 세션 목록, Claude/Codex resume 인자·계정 경로 보존을 확인한다. `tests/host-test.el`은 SSH 명령 quoting, timeout, 머신별 부분 결과·오래된 응답 무시, 상태 미확인 시 resume 금지, 실제 Ghostel 연결을 검사한다. SSH stand-in은 원격 명령을 로컬에서 실행하므로 인증과 네트워크는 검증하지 않는다.
+
+실제 Linux/WSL2 빌드, SSH 인증·물리적 네트워크 단절, 원격 sshd 세션 종료 정책, 실제 provider의 대화 재개는 미검증이다. [원격 접속 문서](remote-access.md)의 실제 머신 확인 순서로 이어간다.
+
+### 상주 관리 데몬
+
+`tests/host-daemon-test.py`는 별도 임시 루트에서 최초 동시 기동의 singleton 보장, 잘못된 instance/protocol·과대 frame 거부, 활성 잠금이 있는 데몬의 무단 교체 방지, 관리 데몬 정상 종료·SIGKILL 이후 CLI PID 보존, 응답을 버린 생성 요청의 중복 방지, resume 프로필의 다음 요청 전파 방지를 검증한다. `host-test.py`의 기존 세션 생명주기와 Emacs host ERT 7개도 관리 데몬 경유로 통과했다. Rust 회귀 테스트 45개 통과. 모두 macOS 로컬 가짜 CLI/SSH 검증이며 실제 Linux·WSL2 실행은 아직 수행하지 않았다.
+
+### 단일 파일 설치·제거 — 2026-10-16
+
+macOS arm64에서 `tests/host-install-test.py`가 실제 바이너리를 내장한 `.run` 파일을 임시 디렉터리에 설치해 검증했다. OS/CPU 불일치·payload checksum 불일치 거부, 무관한 기존 실행 파일 보호, 한글·공백·따옴표 경로, 동일 버전 재설치, 실행 중 CLI가 있는 제거 거부, 다른 바이너리로 업데이트 후 기존 PID·이전 release 유지, 종료 후 제거와 기록 보존, 반복 제거·재설치·`--no-start`를 확인했다. macOS의 심볼릭 링크 실행 경로는 canonical path로 고정해 설치본 프로세스의 수명 잠금과 버전별 worker 실행을 보장한다.
+
+같은 소스에서 Rust 단위 12개·통합 33개(총 45개), `host-test.py`와 `host-daemon-test.py`도 통과했다. 실제 Linux/WSL2 설치 및 배포판별 libc 호환성은 아직 검증하지 않았다. 빌드 환경에서 생성한 대상별 `.run` 파일을 두 실제 머신에서 시험해야 한다.
+
+### Ad-hoc 호스트·임의 프로젝트 — 2026-10-16
+
+`tests/host-test.el` 13개 통과. 사전 설정 없는 SSH/TRAMP 대상 등록, 포트 전달, 같은 머신의 다른 프로젝트 경로 통합, 지원하지 않는 hop/메서드·잘못된 대상 거부, 원격 HOME의 안전한 런타임 경로 확장, 현재 TRAMP 버퍼 기본값, 설정된 프로젝트 밖의 생성 요청, 설정 호스트와 임시 호스트의 프로젝트 무관 목록을 확인했다. 기존 가짜 SSH·실제 Ghostel/PTY 연결 및 재접속 테스트도 통과했다. 실제 Linux/WSL2 SSH 인증·TRAMP 연결은 이 검사에 포함하지 않는다.
+
+### SSH를 통한 원격 설치 — 2026-12-20
+
+macOS arm64에서 SSH 대신 로컬 셸을 사용하고 매번 임시 HOME을 만들었다. `host-test.el`의
+`eam-host-install-over-ssh-stand-in`을 `EAM_TEST_HOST_BUILD=1` 및
+`EAM_TEST_HOST_INSTALLER=/absolute/path/to/package.run`으로 각각 실행했다.
+두 경로에서 실제 관리 데몬 시작과 프로토콜 응답을 확인했고 두 번째 조회는 재설치하지 않았다.
+기본 테스트는 빌드 도구 없이 모의 설치기를 사용한다. 설치 거부, 불확실한 SSH 실패,
+목록 갱신 중 설치 금지, 빈 머신 행의 설치 명령도 검사한다.
+임시 Emacs 패키지 설치에서 명령 자동 로딩과 스크립트 포함 여부를 확인했다.
+실제 SSH 인증·네트워크, Linux·WSL2 빌드와 실행은 이 검사에 포함되지 않는다.
+
+### macOS·Linux 및 Windows OpenSSH 연결 경로 — 2026-12-21
+
+- macOS ARM64에서 SDK 선택 스크립트를 포함한 소스 설치와 관리 데몬 기동을 확인했다. Rust 50개와 Emacs 123개 테스트가 통과했고 GUI 테스트 2개는 건너뛰었다.
+- Linux ARM64에서는 네트워크를 차단한 Debian Bookworm 컨테이너에 빌드 입력과 Cargo 캐시를 제공했다. 소스 설치, `host probe`, 관리 데몬 종료, `host-test.py`와 `host-daemon-test.py`를 실행해 PTY 재접속, 한글, 중복 생성 방지, 관리 데몬 재시작과 프로필 격리를 확인했다.
+- macOS에서 `EAM_TEST_WSL=Ubuntu-24.04 EAM_TEST_HOST_BUILD=1`로 `eam-host-install-over-ssh-stand-in`을 실행했다. PowerShell에서 모의 `wsl.exe`를 호출해 소스 업로드와 설치 후 재조회를 확인했다. 실제 Windows OpenSSH, WSL2, ConPTY의 동작이나 네트워크 단절 후 생존 여부는 검증하지 않았다.
+
+## Windows 네이티브 원격 데몬 — 2026-12-21
+
+macOS에서 .NET 10 SDK로 win-x64 및 win-arm64 자체 포함 ZIP을 만들고 압축 검사와 PE 아키텍처 확인을 마쳤다. 호스트 ERT 20개가 통과했다. 이 중 Windows 설치 검사는 PowerShell로 ZIP 수신, SHA-256 확인, 압축 해제와 설치 후 조회를 실행하며 SSH와 Windows 작업 등록 부분은 대역을 사용한다. Rust 테스트 50개, Emacs 테스트 125개(화면 검사 2개 생략), 패키지 설치 테스트 48개도 통과했다.
+
+`python3 eam/tests/windows-host-test.py`로 macOS에서 .NET 데몬과 클라이언트 간 파이프 요청, 잘못된 경로 거부, 종료를 확인했다. Windows에서는 .NET 10 SDK와 .NET Framework C# 컴파일러가 있는 테스트 머신에서 같은 명령으로 ConPTY 생성, 중복 생성 방지, 입력, 재접속, 종료도 검사한다. 이 로컬 검사는 Windows 실기 시험과 별도로 수행했다.
+
+Windows 11 x64 실기에서는 OpenSSH 일반 연결과 PTY 연결, PowerShell 7을 통한 ZIP 수신, 사용자 작업 등록, Emacs에서 데몬 응답을 확인했다. Claude와 Codex 모두 Ghostel 화면을 분리한 뒤 목록에서 접속자 0명과 실행 상태를 확인했고, 같은 PID로 재접속해 CLI 화면을 확인했다. 이후 두 테스트 CLI를 종료했다. 대화 요청, 저장된 대화 재개, 재부팅, ARM64 실기 시험은 수행하지 않았다.
