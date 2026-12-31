@@ -33,7 +33,7 @@
 
 Emacs가 manager와 attach client를 시작하고 데몬이 CLI를 유지한다. 자세한 경로·출력 상한은 [PTY 백엔드](pty-backend.md)를 따른다. 소유 ID와 attachment PID/token으로 잘못된 프로세스·편집기 연결을 구분한다. 상태 조회·종료는 전용 Unix datagram socket을 사용하며 저장된 PID만 보고 임의 신호를 보내지 않는다.
 
-CLI의 `EDITOR`·`VISUAL`에는 `/tmp/eam-<id>/editor`라는 단일 실행 경로를 전달한다. 세션 전용 0700 셸 런처가 native runtime과 `editor.json` 경로를 인용하고 파일 인자를 그대로 전달한다. CLI가 셸 인용을 해석하지 않고 편집기를 직접 실행해도 동작하며, 실제 설치·세션 경로의 공백과 한글도 보존한다. 런처는 현재 `editor.json`을 읽는 runtime으로 연결하므로 detach 후 다른 Emacs에 attach해도 새 endpoint를 사용한다. 이 변경은 새로 시작한 CLI부터 적용되며 기존 CLI는 detach/attach만으로 환경 변수가 바뀌지 않는다.
+CLI의 `EDITOR`·`VISUAL`에는 세션 런타임의 `editor` 실행 경로를 전달한다. 세션 전용 0700 셸 런처가 native runtime과 `editor.json` 경로를 인용하고 파일 인자를 그대로 전달한다. CLI가 셸 인용을 해석하지 않고 편집기를 직접 실행해도 동작하며, 실제 설치·세션 경로의 공백과 한글도 보존한다. 런처는 현재 `editor.json`을 읽는 runtime으로 연결하므로 detach 후 다른 Emacs에 attach해도 새 endpoint를 사용한다. 이 변경은 새로 시작한 CLI부터 적용되며 기존 CLI는 detach/attach만으로 환경 변수가 바뀌지 않는다.
 
 기본 데이터 루트는 사용 설정의 `~/.eam/`이며 `.emacs.d`와 분리한다. 주요 세션 파일은 다음과 같다.
 
@@ -49,7 +49,9 @@ CLI의 `EDITOR`·`VISUAL`에는 `/tmp/eam-<id>/editor`라는 단일 실행 경�
 | `editor.json` | 현재 연결 클라이언트의 편집기 endpoint·PID/token |
 | `output.ansi` | 명시적으로 진단 기록을 켠 새 세션에서만 생성 |
 
-소켓·launch metadata 등 데몬 임시 파일은 길이 제한을 고려한 private runtime 디렉터리에 둔다. 패키지 제거가 사용자 대화·`~/.eam/`·provider 저장소를 지우지 않는다.
+PTY 데몬은 기본적으로 세션 안의 `run/`(0700)에 소켓, 소유 확인 파일, 잠금 파일과 에디터를 둔다. 소켓 경로가 104바이트 이상이거나 셸에서 인용이 필요한 경우 `/tmp/eam-<id>/`를 사용하고 6시간마다 관리 파일의 수정 시각을 갱신한다. 기존 임시 경로에서 `owner`가 사라지면 디렉터리 권한과 세션 ID가 일치하는 실행 중 데몬의 응답을 확인한 뒤 복구한다. 기존 값이 다르면 덮어쓰지 않는다. 삭제된 잠금 파일을 새로 만들면 기존 데몬의 잠금과 무관한 파일이 되므로 응답 지연 시 새 잠금을 만들어 종료를 판정하지 않는다.
+
+패키지 제거가 사용자 대화·`~/.eam/`·provider 저장소를 지우지 않는다.
 
 ## 계정·사용량·작업 관찰
 

@@ -309,9 +309,26 @@ pub fn run(path: &Path) -> Result<i32> {
     let mut explicit_stop = false;
     let mut temporary_detach = false;
     let mut temporary = v["temporary"] == true;
+    // Long or shell-unsafe paths still require short /tmp sockets. Refresh
+    // their companion files independently of attachment and user activity.
+    let mut refreshed = Instant::now();
     let attach_deadline = Instant::now() + Duration::from_secs(30);
     let result = (|| -> Result<()> {
         while !STOP.load(Ordering::Relaxed) {
+            if refreshed.elapsed() >= Duration::from_secs(6 * 3600) {
+                refreshed = Instant::now();
+                if runtime.starts_with("/tmp") {
+                    for name in ["owner", "lock", "editor"] {
+                        if let Ok(file) = OpenOptions::new()
+                            .read(true)
+                            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                            .open(runtime.join(name))
+                        {
+                            let _ = file.set_modified(std::time::SystemTime::now());
+                        }
+                    }
+                }
+            }
             if temporary && client.is_none() && (attached_once || Instant::now() > attach_deadline)
             {
                 temporary_detach = true;
@@ -612,6 +629,8 @@ pub fn run(path: &Path) -> Result<i32> {
         latest["last_input_at"] = json!(last_input);
         latest["last_output_at"] = json!(last_output);
         save(&path.join("session.json"), &latest)?;
+        // Launch arguments need not remain in durable session history.
+        let _ = fs::remove_file(runtime.join("launch.json"));
     }
     result?;
     Ok(code)

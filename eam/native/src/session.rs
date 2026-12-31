@@ -29,6 +29,24 @@ fn control(v: &Value, action: &str) -> Result<Value> {
     let _ = fs::remove_dir_all(temp);
     result
 }
+pub fn restore_owner(v: &Value, owner: &Path) -> Result<()> {
+    use std::io::Write;
+    let reply = control(v, "status")?;
+    if reply["state"] != "running" || !reply["daemon_pid"].is_u64() {
+        return Err(error("Cannot verify live PTY owner"));
+    }
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(owner)
+    {
+        Ok(mut file) => file.write_all(string(v, "id")?.as_bytes())?,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
 fn remote_attached(path: &Path) -> bool {
     // File existence is not ownership: flock disappears even on server crash.
     let Ok(file) = fs::OpenOptions::new()
@@ -68,7 +86,9 @@ pub fn status(path: &Path) -> Result<Value> {
             let runtime = Path::new(string(&latest, "runtime")?);
             // A missing runtime or a released daemon lifetime lock proves loss.
             // A control timeout while that lock is held remains unverified.
-            let gone = !runtime.try_exists()? || lock(&runtime.join("lock"), true).is_ok();
+            // Never create a fresh inode in place of an unlinked live lock.
+            let gone =
+                !runtime.try_exists()? || open_lock(&runtime.join("lock"), true, false).is_ok();
             if gone {
                 Ok(
                     json!({"state":if closed {"stopped"} else {"interrupted"},"attached_clients":0,"detail":e.to_string()}),
@@ -306,7 +326,7 @@ pub fn start(q: &Value) -> Result<Value> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     let path = fs::canonicalize(path)?;
-    let runtime = runtime_dir()?;
+    let runtime = pty_runtime_dir(&path)?;
     let id = unique();
     fs::write(runtime.join("owner"), &id)?;
     let raw = q["raw_recording"] == true;

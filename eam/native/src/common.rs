@@ -94,6 +94,23 @@ pub fn runtime_dir() -> Result<PathBuf> {
     fs::set_permissions(&p, fs::Permissions::from_mode(0o700))?;
     Ok(p)
 }
+// Keep long-lived PTY files with the session. Unix socket paths must fit
+// sockaddr_un and some providers split EDITOR without shell parsing.
+pub fn pty_runtime_dir(session: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let path = session.join("run");
+    let socket = path.join("control");
+    let bytes = socket.as_os_str().as_encoded_bytes();
+    if bytes.len() >= 104
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(b))
+    {
+        return runtime_dir();
+    }
+    fs::DirBuilder::new().mode(0o700).create(&path)?;
+    Ok(path)
+}
 pub fn session(p: &Path) -> Result<Value> {
     private_dir(p)?;
     let v = read_json(&p.join("session.json"), 16384)?;
@@ -110,16 +127,29 @@ pub fn session(p: &Path) -> Result<Value> {
         return Ok(v);
     }
     private_dir(r)?;
-    if bounded(&r.join("owner"), 32)? != id.as_bytes() {
+    let owner = r.join("owner");
+    // Legacy /tmp daemons may outlive their regular files. Never replace
+    // a mismatched owner or a symlink, or trust socket existence alone.
+    if r.parent() == Some(Path::new("/tmp"))
+        && r.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("eam-"))
+        && !owner.try_exists()?
+    {
+        crate::session::restore_owner(&v, &owner)?;
+    }
+    if bounded(&owner, 32)? != id.as_bytes() {
         return Err(error("Owner mismatch"));
     }
     Ok(v)
 }
 pub fn lock(p: &Path, nonblock: bool) -> Result<File> {
+    open_lock(p, nonblock, true)
+}
+pub fn open_lock(p: &Path, nonblock: bool, create: bool) -> Result<File> {
     let f = OpenOptions::new()
         .read(true)
         .write(true)
-        .create(true)
+        .create(create)
         .truncate(false)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)

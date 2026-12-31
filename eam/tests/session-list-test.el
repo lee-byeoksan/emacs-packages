@@ -43,6 +43,7 @@
         (should-not eam-session-list--detached)
         (should-not eam-session-list--provider)
         (should (= eam-session-list--unknown 1))
+        (should (string-match-p "/tmp/missing" (buffer-string)))
         (should (equal entry (eam-session-list--at-point)))))))
 
 (ert-deftest eam-list-recovery-batches-and-matches-live-replacements ()

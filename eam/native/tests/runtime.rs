@@ -1431,6 +1431,55 @@ fn daemon_shutdown_signal_is_interruption_not_intentional_quit() {
 }
 
 #[test]
+fn pty_runtime_lives_with_the_session() {
+    let s = Session::new("pty", json!(["echo"]), false);
+    assert_eq!(s.runtime, s.path.canonicalize().unwrap().join("run"));
+    assert_eq!(
+        s.runtime.metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+}
+
+#[test]
+fn tmp_cleanup_preserves_live_identity_without_recreating_lock() {
+    let tmp = Temp::new();
+    let path = tmp.0.join("unsafe path");
+    let v = request(
+        "start",
+        json!({"session":path,"provider":"Fake","backend":"pty",
+        "executable":fixture("fixture"),"args":["echo"],"directory":tmp.0}),
+    );
+    let s = Session {
+        path,
+        runtime: v["runtime"].as_str().unwrap().into(),
+        _temp: tmp,
+    };
+    let pid = s.status()["daemon_pid"].clone();
+    let owner = s.runtime.join("owner");
+    let lock = s.runtime.join("lock");
+    fs::remove_file(&owner).unwrap();
+    fs::remove_file(&lock).unwrap();
+    let list = request("list-live", json!({"root":"","extra":[s.path]}));
+    assert_eq!(list["sessions"][0]["state"], "running");
+    assert_eq!(s.status()["daemon_pid"], pid);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), v["id"]);
+    let daemon = pid.as_i64().unwrap() as i32;
+    assert_eq!(unsafe { libc::kill(daemon, libc::SIGSTOP) }, 0);
+    let output = run(
+        &["manager", "inspect"],
+        &serde_json::to_vec(&json!({"session":s.path})).unwrap(),
+    );
+    assert_eq!(unsafe { libc::kill(daemon, libc::SIGCONT) }, 0);
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["status"]["state"], "unavailable");
+    assert!(!lock.exists());
+    fs::write(&owner, "b".repeat(32)).unwrap();
+    let list = request("list-live", json!({"root":"","extra":[s.path]}));
+    fs::write(&owner, v["id"].as_str().unwrap()).unwrap();
+    assert_eq!(list["unverified"][0], json!(s.path));
+}
+
+#[test]
 fn control_timeout_with_live_daemon_lock_is_not_recoverable() {
     let s = Session::new("pty", json!(["echo"]), false);
     let mut c = s.connect();

@@ -38,6 +38,7 @@
 (defvar-local eam-session-list--detached nil)
 (defvar-local eam-session-list--provider nil)
 (defvar-local eam-session-list--unknown 0)
+(defvar-local eam-session-list--unverified nil)
 (defvar-local eam-session-list--checked-at nil)
 (defvar-local eam-session-list--failure nil)
 (defcustom eam-session-list-refresh-interval 10
@@ -269,7 +270,8 @@ Do not copy its name, conversation, or temporary-session lifecycle."
                   (insert "Press f to include attached and interrupted sessions.\n"))
                 (when eam-session-list--provider
                   (insert "Press v and choose All to show every provider.\n")))
-            (insert "Use M-x eam-resume for a saved conversation or M-x eam-new to start.\n")))
+            (unless eam-session-list--unverified
+              (insert "Use M-x eam-resume for a saved conversation or M-x eam-new to start.\n"))))
       (if (not eam-session-list--group) (mapc #'eam-session-list--row entries)
         (dolist (entry entries)
           (let* ((dir (eam-session-list--directory entry)) (group (assoc dir groups)))
@@ -282,6 +284,10 @@ Do not copy its name, conversation, or temporary-session lifecycle."
                                  (length (cdr group)))
                          'face 'eam-session-directory-face 'help-echo (car group)))
           (mapc #'eam-session-list--row (nreverse (cdr group))))))
+    (when eam-session-list--unverified
+      (insert (propertize "\n  Unverified · may still be running · G to recheck\n" 'face 'warning))
+      (dolist (path eam-session-list--unverified)
+        (insert "  " (eam-session-list--text (abbreviate-file-name path) 180) "\n")))
     (goto-char (point-min))
     (let (first found)
       (while (and (not found) (< (point) (point-max)))
@@ -311,7 +317,8 @@ Do not copy its name, conversation, or temporary-session lifecycle."
           (setq eam-session-list--detached nil eam-session-list--provider nil))
         (setq eam-session-list--entries (alist-get 'sessions inventory)
               eam-session-list--checked-at (float-time)
-              eam-session-list--unknown (length (alist-get 'unverified inventory))))
+              eam-session-list--unverified (alist-get 'unverified inventory)
+              eam-session-list--unknown (length eam-session-list--unverified)))
       (eam-session-list--render)
       (dolist (entry windows)
         (when (window-live-p (car entry))

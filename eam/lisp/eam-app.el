@@ -229,6 +229,8 @@ Clean up on quit.  Return unverified metadata if the total deadline expires."
           (while (and (process-live-p process) (< (float-time) deadline))
             (accept-process-output process .05))
           (when (process-live-p process) (user-error "Session query timed out; C-g can cancel"))
+          ;; A fast manager can exit before its final pipe data reaches the filter.
+          (while (and (not overflow) (accept-process-output process 0)))
           (when overflow (user-error "Session response too large"))
           (unless (zerop (process-exit-status process))
             (let ((detail (with-current-buffer buffer
